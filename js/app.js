@@ -982,8 +982,8 @@
 
   function render() {
     if (!state.disclaimerAcceptedAt) {
-      paint(disclaimerHtml(), null);
-      return;
+      state.disclaimerAcceptedAt = new Date().toISOString();
+      persist();
     }
     if (!state.profile) {
       paint(onboardHtml(), null);

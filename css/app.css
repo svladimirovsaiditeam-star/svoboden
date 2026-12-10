@@ -45,7 +45,7 @@ a { color: var(--accent); }
   margin: 0 auto;
   padding: 8px 16px calc(112px + env(safe-area-inset-bottom));
 }
-.no-tabs .view-inner { padding-bottom: calc(28px + env(safe-area-inset-bottom)); }
+.no-tabs .view-inner { padding-top: calc(20px + env(safe-area-inset-top)); padding-bottom: calc(28px + env(safe-area-inset-bottom)); }
 
 .top {
   position: sticky;
