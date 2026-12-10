@@ -294,7 +294,7 @@
     if (!state.draft) {
       state.draft = {
         step: 1, name: "", age: "", gender: "", years: "", dependency: "vape",
-        puffsPerDay: "", podsPerWeek: "", mlPerWeek: "", costPerUnit: "", currency: "BYN",
+        puffsPerDay: "", podsPerWeek: "", mlPerWeek: "", unitsPerMonth: "", mlPerUnit: "", costPerUnit: "", currency: "BYN",
         triggers: [], attempts: "", attemptsNote: "", reason: ""
       };
     }
@@ -315,7 +315,13 @@
       var years = parseNum(draft.years);
       if (draft.years === "" || !isFinite(years) || years < 0 || years > 70) return "Сколько лет с никотином? Можно 1.5.";
     }
-    if (step === 4) {
+    if (step === 4 && draft.dependency !== "cigarettes") {
+      var upm = parseNum(draft.unitsPerMonth);
+      var mpu = draft.mlPerUnit === "" || draft.mlPerUnit == null ? 0 : parseNum(draft.mlPerUnit);
+      if (!isFinite(upm) || upm <= 0) return "Сколько флаконов или подов уходит в месяц? Хотя бы примерно.";
+      if (!isFinite(mpu) || mpu < 0) return "Объём — число в мл или оставь пустым.";
+    }
+    if (step === 4 && draft.dependency === "cigarettes") {
       var puffs = parseNum(draft.puffsPerDay);
       var pods = parseNum(draft.podsPerWeek);
       var ml = draft.mlPerWeek === "" ? 0 : parseNum(draft.mlPerWeek);
@@ -400,7 +406,10 @@
         '<p class="label">Что это сейчас</p>' +
         chips(L.DEPS, [draft.dependency || "vape"], "set-dep");
     }
-    if (step === 4) {
+    if (step === 4 && draft.dependency !== "cigarettes") {
+      body = field("Сколько флаконов или подов уходит в месяц", textInput("unitsPerMonth", draft.unitsPerMonth, { mode: "decimal", placeholder: "Например, 6", max: 6 })) +
+        field("Сколько мл в одном флаконе или поде", textInput("mlPerUnit", draft.mlPerUnit, { mode: "decimal", placeholder: "Можно пусто, например 30", max: 6 }));
+    } else if (step === 4) {
       body = field(copy.puffs, textInput("puffsPerDay", draft.puffsPerDay, { mode: "decimal", placeholder: "Например, 150", max: 6 })) +
         field(copy.pods, textInput("podsPerWeek", draft.podsPerWeek, { mode: "decimal", placeholder: "Например, 2", max: 6 }));
       if (!copy.hideMl) {
@@ -434,8 +443,10 @@
       body = '<article class="card"><p><b>' + esc(profile.name) + "</b>, " + esc(String(profile.age)) + "</p>" +
         "<p>" + esc(L.DEPS.filter(function (d) { return d.id === profile.dependency; })[0].label) +
         ", около " + esc(String(profile.years)) + " лет</p>" +
-        "<p>" + esc(L.formatCount(profile.puffsPerDay)) + " " + esc(L.puffWord(profile.dependency, profile.puffsPerDay)) +
-        " в день · " + esc(L.formatCount(profile.podsPerWeek)) + " " + esc(L.unitWord(profile.dependency, profile.podsPerWeek)) + " в неделю</p>" +
+        (profile.dependency !== "cigarettes"
+          ? "<p>Около " + esc(String(draft.unitsPerMonth)) + " флаконов или подов в месяц" + (draft.mlPerUnit ? " по " + esc(String(draft.mlPerUnit)) + " мл" : "") + "</p>"
+          : "<p>" + esc(L.formatCount(profile.puffsPerDay)) + " " + esc(L.puffWord(profile.dependency, profile.puffsPerDay)) +
+        " в день · " + esc(L.formatCount(profile.podsPerWeek)) + " " + esc(L.unitWord(profile.dependency, profile.podsPerWeek)) + " в неделю</p>") +
         "<p>Около " + esc(L.formatMoney(L.weeklyCost(profile), profile.currency)) + " в неделю</p>" +
         "<p>" + esc(triggers) + "</p>" +
         '<p class="quote">' + esc(profile.reason) + "</p></article>" +
@@ -690,7 +701,7 @@
       html += '<div class="stats">' +
         '<div class="stat"><b data-live="money">' + esc(L.formatMoney(L.moneySaved(profile, quitAt, now), profile.currency)) + "</b><small>не потрачено</small></div>" +
         '<div class="stat"><b><span data-live="pods">' + esc(L.formatCount(pods)) + "</span></b><small>" + esc(L.unitWord(profile.dependency, pods)) + " не куплено</small></div>" +
-        '<div class="stat"><b><span data-live="puffs">' + esc(L.formatCount(puffs)) + "</span></b><small>" + esc(L.puffWord(profile.dependency, puffs)) + " не сделано</small></div>" +
+        (profile.puffsPerDay > 0 ? '<div class="stat"><b><span data-live="puffs">' + esc(L.formatCount(puffs)) + "</span></b><small>" + esc(L.puffWord(profile.dependency, puffs)) + " не сделано</small></div>" : "") +
         (profile.mlPerWeek > 0
           ? '<div class="stat"><b><span data-live="ml">' + esc(L.formatCount(L.mlAvoided(profile, quitAt, now))) + "</span></b><small>мл не ушло</small></div>"
           : "") +
@@ -1272,10 +1283,17 @@
       var draft = ensureDraft();
       var map = {
         name: "name", age: "age", years: "years", puffsPerDay: "puffsPerDay", podsPerWeek: "podsPerWeek",
-        mlPerWeek: "mlPerWeek", costPerUnit: "costPerUnit", attempts: "attempts", attemptsNote: "attemptsNote", reason: "reason"
+        mlPerWeek: "mlPerWeek", unitsPerMonth: "unitsPerMonth", mlPerUnit: "mlPerUnit", costPerUnit: "costPerUnit", attempts: "attempts", attemptsNote: "attemptsNote", reason: "reason"
       };
       if (map[name]) {
         draft[map[name]] = value;
+        if (name === "unitsPerMonth" || name === "mlPerUnit") {
+          var u = parseNum(draft.unitsPerMonth), v = parseNum(draft.mlPerUnit);
+          var perWeek = isFinite(u) && u > 0 ? u * 7 / 30.44 : 0;
+          draft.podsPerWeek = perWeek ? String(Math.round(perWeek * 100) / 100) : "";
+          draft.mlPerWeek = perWeek && isFinite(v) && v > 0 ? String(Math.round(perWeek * v * 10) / 10) : "";
+          draft.puffsPerDay = "0";
+        }
         scheduleSave();
         if (name === "podsPerWeek" || name === "costPerUnit") refreshWeekHint();
         return;

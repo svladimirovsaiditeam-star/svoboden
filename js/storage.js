@@ -91,6 +91,8 @@
       puffsPerDay: String(raw.puffsPerDay || "").slice(0, 8),
       podsPerWeek: String(raw.podsPerWeek || "").slice(0, 8),
       mlPerWeek: String(raw.mlPerWeek || "").slice(0, 8),
+      unitsPerMonth: String(raw.unitsPerMonth || "").slice(0, 8),
+      mlPerUnit: String(raw.mlPerUnit || "").slice(0, 8),
       costPerUnit: String(raw.costPerUnit || "").slice(0, 12),
       currency: CURRENCY_IDS.indexOf(raw.currency) >= 0 ? raw.currency : "BYN",
       triggers: cleanTriggers(raw.triggers),

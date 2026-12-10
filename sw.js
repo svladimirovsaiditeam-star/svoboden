@@ -1,5 +1,5 @@
 /* Свободен — offline shell. Bump CACHE when shipped files change. */
-var CACHE = "svoboden-v3";
+var CACHE = "svoboden-v4";
 
 var ASSETS = [
   "./",
