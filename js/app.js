@@ -345,7 +345,7 @@
       }
     }
     if (step === 8 && String(draft.reason || "").trim().length < 8) {
-      return "Пара своих слов: зачем тебе свобода.";
+      return "Напиши хотя бы пару слов, почему ты хочешь бросить.";
     }
     return "";
   }
@@ -434,8 +434,9 @@
         field("Что тогда происходило — по желанию", '<textarea data-field="attemptsNote" maxlength="1000">' + esc(draft.attemptsNote) + "</textarea>");
     }
     if (step === 8) {
-      body = "<p>Не лозунг. Одна живая причина, к которой можно вернуться в трудный вечер.</p>" +
-        field("Зачем тебе свобода", '<textarea data-field="reason" maxlength="1000">' + esc(draft.reason) + "</textarea>");
+      body = "<p>Напиши своими словами, почему ты хочешь бросить вейп. Приложение будет показывать эту причину, когда захочется затянуться.</p>" +
+        '<p class="hint">Например: «Хочу нормально дышать на тренировке», «Не хочу, чтобы сын видел меня с вейпом», «Надоело тратить деньги и зависеть от зарядки и подов».</p>' +
+        field("Почему ты хочешь бросить", '<textarea data-field="reason" maxlength="1000">' + esc(draft.reason) + "</textarea>");
     }
     if (step === 9) {
       var profile = profileFromDraft(draft);
