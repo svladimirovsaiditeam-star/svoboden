@@ -12,8 +12,18 @@
     profileForm: null, lookIdx: 1, aboutTab: /android/i.test(navigator.userAgent) ? "android" : "ios",
     resetArmed: false, speaking: false, timers: [], breathTimers: [], noteText: ""
   };
-  var FLOWS = ["lesson", "ritual", "sos", "profile", "reminders", "relapse", "about"];
+  var FLOWS = ["lesson", "ritual", "sos", "profile", "reminders", "relapse", "about", "practice"];
   var TABS = ["today", "path", "progress", "more"];
+  var Pr = window.SvobodenPractices({
+    state: function () { return state; }, save: function () { Store.save(state); },
+    esc: function (v) { return esc(v); }, tpl: function (v) { return tpl(v); }, isFemale: function () { return isFemale(); },
+    mascot: function (m, w, c) { return mascot(m, w, c); }, celebrate: function (m, gn) { celebrate(m, gn); }, toast: function (m, k) { toast(m, k); },
+    grant: function (k, n) { return grant(k, n); }, persist: function () { return persist(); }, badgeById: function (id) { return badgeById(id); },
+    buzz: function (p) { buzz(p); }, reduceMotion: reduceMotion, get ICONS() { return ICONS; }, todayIso: function () { return todayIso(); },
+    plural: function (n, a, b, c) { return plural(n, a, b, c); }, freeMode: function () { return freeMode(); }, lessonDone: function (id) { return lessonDone(id); },
+    elapsed: function () { return elapsed(); }, tabbar: function (n) { return tabbar(n); },
+    go: function (dir) { ui.lastKey = ""; ui.dir = dir || "fade"; render(); }
+  });
 
   /* ---------------- helpers ---------------- */
   function esc(v) {
@@ -97,7 +107,7 @@
   }
 
   /* lightweight confetti */
-  function confetti() {
+  function confetti(gentle) {
     if (reduceMotion) return;
     var cv = document.createElement("canvas");
     cv.id = "confetti";
@@ -109,9 +119,9 @@
     ctx.scale(dpr, dpr);
     var colors = ["#7A5CD1", "#8B6FE0", "#F58FB0", "#FFD27A", "#A98BEE", "#7FD8B4"];
     var parts = [];
-    for (var i = 0; i < 130; i++) {
+    for (var i = 0; i < (gentle ? 60 : 130); i++) {
       var a = -Math.PI / 2 + (Math.random() - 0.5) * 1.6;
-      var sp = 7 + Math.random() * 9;
+      var sp = gentle ? 5 + Math.random() * 6 : 7 + Math.random() * 9;
       parts.push({
         x: W / 2 + (Math.random() - 0.5) * 80, y: H * 0.42, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp,
         w: 6 + Math.random() * 6, h: 8 + Math.random() * 8, r: Math.random() * 6, vr: (Math.random() - 0.5) * 0.4,
@@ -136,9 +146,9 @@
     }
     requestAnimationFrame(frame);
   }
-  function celebrate(msg) {
-    confetti();
-    buzz([30, 60, 30, 60, 80]);
+  function celebrate(msg, gentle) {
+    confetti(gentle);
+    buzz(gentle ? [20, 40, 30] : [30, 60, 30, 60, 80]);
     if (msg) toast(msg, "xp");
   }
 
@@ -589,7 +599,7 @@
       var les = lessonById(next);
       main = '<div class="card lesson-card rise"><span class="kicker">Урок ' + next + '</span><h2 class="ltitle">' + t(les.title) + "</h2>" +
         '<div class="meta">' + minutesLabel(lessonMinutes(next)) + (lessonAudio(next) ? " · можно слушать 🎧" : "") + "</div>" +
-        '<a class="btn" href="#/lesson/' + next + '">' + ICONS.play + "Начать</a>" + dotsHtml(7, next - 1) + "</div>";
+        Pr.teaserHtml(next) + '<a class="btn" href="#/lesson/' + next + '">' + ICONS.play + "Начать</a>" + dotsHtml(7, next - 1) + "</div>";
     } else {
       var when = relDays(L.lessonUnlockDate(state.prep.startedOn, next));
       main = '<div class="card locked-card rise"><div class="lk">' + (done ? "✅" : "🔒") + '</div><div><div class="h3">' + (done ? "Урок " + done + " пройден" : "Урок " + next) + '</div><div class="meta">Урок ' + next + " — " + esc(when.toLowerCase()) + "</div></div></div>";
@@ -597,7 +607,14 @@
     return '<div class="screen">' +
       hello("День " + day + " из 7", ring(64, 7, day / 7, "<b>" + day + "</b>/7", "ring-sm")) +
       '<div class="rise">' + bubbleRow(phrase, done === 7 ? "joy" : "happy", 140) + "</div>" +
-      main + reasonCard() + noteCard() + installLine() + "</div>" + tabbar("today");
+      main + prepExtras(next) + reasonCard() + noteCard() + installLine() + "</div>" + tabbar("today");
+  }
+
+  function prepExtras(next) {
+    var h = "";
+    if (next && !lessonAvail(next)) h += Pr.teaserHtml(next).replace('class="pr-teaser"', 'class="pr-teaser solo rise"');
+    if (!next || !lessonAvail(next)) h += Pr.homeCardHtml();
+    return h;
   }
 
   /* ---------------- today: after ritual ---------------- */
@@ -652,7 +669,7 @@
       '<div class="next" data-clock="left">' + esc(tp.left) + "</div></div>" +
       statsHtml() +
       '<div class="rise">' + bubbleRow(phrase, "happy", 120) + "</div>" +
-      disposal +
+      disposal + Pr.homeCardHtml() +
       '<div class="card rise"><div class="h3">Как ты сегодня?</div><div class="moods' + (mood ? " picked" : "") + '" style="margin-top:12px">' +
       moods.map(function (m, i) { return '<button class="mood' + (mood && mood.mood === i + 1 ? " on" : "") + '" data-action="mood" data-value="' + (i + 1) + '" aria-label="Настроение ' + (i + 1) + ' из 5">' + m + "</button>"; }).join("") +
       "</div></div>" +
@@ -682,27 +699,41 @@
       else if (lessonAvail(i)) { st = firstNow ? "open" : "now"; label = firstNow ? "Доступен" : "Сейчас"; if (!firstNow) firstNow = i; }
       else { st = "lock"; label = relDays(L.lessonUnlockDate(state.prep.startedOn || todayIso(), i)); }
       nodes.push({ href: st === "lock" ? null : "#/lesson/" + i, st: st, dot: st === "done" ? "✓" : st === "lock" ? "🔒" : String(i), title: tpl(les.title), label: label, lock: st === "lock" ? label : "" });
+      var pm = Pr.meta(i);
+      if (pm) {
+        var op = Pr.unlocked(i), fresh = op && Pr.isNew(i);
+        nodes.push({ gift: true, href: op ? "#/practice/" + i : null, st: "gift " + (op ? "open" + (fresh ? " fresh" : "") : "lock"), dot: op ? pm.icon : "🎁",
+          title: pm.name, label: op ? (fresh ? "🎁 Новая практика" : "Практика · " + Pr.minutes(i)) : "После урока " + i, lock: op ? "" : "Откроется после урока " + i });
+      }
     }
     var rst = freeMode() ? "done" : doneCount() === 7 ? "now" : "lock";
     nodes.push({ href: rst === "now" ? "#/ritual" : null, st: rst + " ritual", dot: "🕊️", title: "Ритуал", label: rst === "done" ? "Пройден" : rst === "now" ? "Сейчас" : "После 7 урока", lock: rst === "lock" ? "После 7 урока" : "" });
     nodes.push({ href: null, st: "finish", dot: "🏁", title: g("Свободен", "Свободна"), label: freeMode() ? "Ты здесь!" : "Финиш", lock: "" });
     var offs = [0, 50, 100, 130, 100, 50, 0, 50, 100];
-    var step = 88;
-    var pts = nodes.map(function (_, k) { return [offs[k % offs.length] + 33, k * step + 33]; });
-    var d = "M" + pts[0][0] + " " + pts[0][1];
-    for (var k = 1; k < pts.length; k++) {
-      var y0 = pts[k - 1][1], y1 = pts[k][1];
-      d += " C" + pts[k - 1][0] + " " + (y0 + step / 2) + " " + pts[k][0] + " " + (y1 - step / 2) + " " + pts[k][0] + " " + y1;
+    var li = 0, cx = [], cy = [];
+    nodes.forEach(function (n, k) { cx[k] = n.gift ? null : offs[li++ % offs.length] + 33; });
+    nodes.forEach(function (n, k) { if (n.gift) cx[k] = Math.round((cx[k - 1] + (cx[k + 1] != null ? cx[k + 1] : cx[k - 1])) / 2) + 6; });
+    var y = 33;
+    nodes.forEach(function (n, k) {
+      if (k > 0) y += (n.gift || nodes[k - 1].gift) ? 78 : 92;
+      cy[k] = y;
+    });
+    var H = y + 33 + 10;
+    var d = "M" + cx[0] + " " + cy[0];
+    for (var k = 1; k < nodes.length; k++) {
+      var h = (cy[k] - cy[k - 1]) / 2;
+      d += " C" + cx[k - 1] + " " + (cy[k - 1] + h) + " " + cx[k] + " " + (cy[k] - h) + " " + cx[k] + " " + cy[k];
     }
-    var doneUpTo = 0;
-    nodes.forEach(function (n, k) { if (/done/.test(n.st)) doneUpTo = k; });
+    var open = Pr.unlockedCount();
     var html = '<div class="screen"><h1 class="h1 rise">Путь</h1><p class="sub rise">Один урок в день. Пропустил — не страшно</p>' +
-      '<div class="map rise" style="height:' + (nodes.length * step) + 'px">' +
-      '<svg class="road" viewBox="0 0 350 ' + nodes.length * step + '" preserveAspectRatio="xMinYMin meet"><path d="' + d + '" fill="none" stroke="#E4DBF5" stroke-width="8" stroke-linecap="round" stroke-dasharray="2 16"/></svg>';
+      '<a class="card path-pr rise press" href="#/practices"><span class="pr-ic"><span class="gift-ic">🎁</span></span><div class="grow"><div class="h3">Практики</div><div class="meta">Открыто ' + open + " из " + Pr.count + '</div></div><span class="chev" style="color:#B3ABC6;font-size:22px">›</span></a>' +
+      '<div class="map rise" style="height:' + H + 'px">' +
+      '<svg class="road" viewBox="0 0 350 ' + H + '" preserveAspectRatio="xMinYMin meet"><path d="' + d + '" fill="none" stroke="#E4DBF5" stroke-width="8" stroke-linecap="round" stroke-dasharray="2 16"/></svg>';
     nodes.forEach(function (n, k) {
       var tag = n.href ? "a" : "button";
+      var half = n.gift ? 23 : 33;
       var attrs = n.href ? ' href="' + n.href + '"' : (n.lock ? ' type="button" data-action="locked" data-value="' + esc(n.lock) + '"' : ' type="button"');
-      html += "<" + tag + ' class="node ' + n.st + '"' + attrs + ' style="position:absolute;left:' + offs[k % offs.length] + "px;top:" + k * step + 'px;right:0;margin:0;background:none;text-align:left">' +
+      html += "<" + tag + ' class="node ' + n.st + '"' + attrs + ' style="position:absolute;left:' + (cx[k] - half) + "px;top:" + (cy[k] - half) + 'px;right:0;margin:0;background:none;text-align:left">' +
         '<span class="dot">' + n.dot + '</span><span class="info"><b>' + esc(n.title) + "</b><span>" + esc(n.label) + "</span></span></" + tag + ">";
     });
     html += "</div></div>" + tabbar("path");
@@ -767,6 +798,7 @@
         '<div class="grow"></div>' +
         (solved ? '<div class="btns"><button class="btn" data-action="quiz-next">' + (qi < 2 ? "Дальше" : "Завершить") + "</button></div>" : "") + "</div>";
     }
+    if (lu.phase === "gift") return Pr.giftHtml(id, "#/today");
     /* done */
     var isLast = id === 7;
     return '<div class="screen flow"><div class="celebrate">' + mascot("joy", 190, "bounce") +
@@ -774,7 +806,7 @@
       (lu.xpNow ? '<div class="xp-pill">+50 XP</div>' : '<p class="sub">Повторение — тоже шаг</p>') +
       '<div class="card" style="width:100%;text-align:left"><div class="card-title">Задание на сегодня</div><p class="h3">' + t(les.task) + "</p></div>" +
       "</div>" +
-      '<div class="btns">' + (isLast && !freeMode() ? '<a class="btn party" href="#/ritual">К ритуалу</a><a class="link center" href="#/today">Позже</a>' : '<a class="btn" href="#/today">На главную</a>') + "</div></div>";
+      '<div class="btns">' + (lu.gift ? '<button class="btn party" data-action="open-gift"><span class="gift-ic">🎁</span> Забрать подарок</button>' : isLast && !freeMode() ? '<a class="btn party" href="#/ritual">К ритуалу</a><a class="link center" href="#/today">Позже</a>' : '<a class="btn" href="#/today">На главную</a>') + "</div></div>";
   }
   function deckSlidesCount() { var tr = document.querySelector(".deck .track"); return tr ? tr.children.length : 0; }
   function setDeckIdx(i) {
@@ -850,10 +882,12 @@
     var rec = lessonRecord(id);
     var lu = ui.lesson;
     var first = !rec.completedAt;
+    var giftNow = first && !!Pr.meta(id) && !Pr.unlocked(id);
     if (first) rec.completedAt = new Date().toISOString();
     lu.xpNow = first && grant("lesson:" + id, 50);
     var fresh = persist();
     lu.phase = "done";
+    lu.gift = giftNow;
     ui.lastKey = ""; ui.dir = "fwd";
     render();
     if (first) {
@@ -1154,7 +1188,7 @@
     return '<div class="screen"><h1 class="h1 rise">Прогресс</h1>' +
       '<div class="card level-card rise"><div class="lvl"><div class="num">' + lv.index + '</div><div><div class="h3">' + esc(lv.current.name) + '</div><div class="meta">' + state.xp + " XP" +
       (lv.next ? " · до «" + esc(lv.next.name) + "» " + (lv.next.min - state.xp) + " XP" : " · максимум!") + '</div></div></div><div class="xpbar"><i style="--w:' + Math.round(lv.ratio * 100) + '%"></i></div></div>' +
-      stats +
+      stats + Pr.progressCardHtml() +
       '<div class="card rise"><div class="h3">Твоя внешность</div><div id="look">' + lookHtml() + "</div></div>" +
       '<div class="card rise"><div class="h3" style="margin-bottom:12px">Значки</div><div class="badges">' + badges + "</div></div>" +
       '<div class="card rise"><div class="h3" style="margin-bottom:12px">Журнал тяги</div>' + journalHtml() + "</div>" +
@@ -1167,6 +1201,7 @@
   }
   function moreHtml() {
     var items = [
+      ["#/practices", "🧘", "Практики"],
       ["#/reminders", "🔔", "Напоминания"],
       ["#/profile", "👤", "Профиль"]
     ];
@@ -1327,6 +1362,8 @@
     var n = r.name;
     if (n === "today") return freeMode() ? todayFree() : todayPrep();
     if (n === "path") return pathHtml();
+    if (n === "practices") return Pr.collectionHtml();
+    if (n === "practice") return Pr.practiceHtml(Number(r.rest[0]));
     if (n === "lesson") return lessonHtml(Number(r.rest[0]));
     if (n === "ritual") return ritualHtml();
     if (n === "sos") return sosHtml();
@@ -1344,10 +1381,12 @@
     var key = currentKey();
     var same = key === ui.lastKey;
     if (!same) {
+      if (ui.lastName !== r.name) Pr.enter(r.name, ui.lastName);
       /* leaving a route */
       if (ui.lastName && ui.lastName !== r.name) {
         stopSpeech(); stopBreath();
         if (ui.lastName === "lesson") { ui.lesson = null; ui.audioStarted = false; ui.narrSrc = ""; }
+        if (ui.lastName === "practice") Pr.leave();
         if (ui.lastName === "sos") ui.sos = null;
         if (ui.lastName === "ritual") ui.ritual = null;
         if (ui.lastName === "profile") ui.profileForm = null;
@@ -1396,6 +1435,8 @@
     });
     var deck = app.querySelector(".deck");
     if (deck) bindDeck(deck);
+    if (r.name === "practice") Pr.mounted();
+    if (r.name === "lesson" && ui.lesson && ui.lesson.phase === "gift" && !same) Pr.giftMounted();
     if (r.name === "sos" && ui.sos && ui.sos.step === 2 && !same) setTimeout(startBreath, 350);
     if (r.name === "today" && freeMode()) setTimeout(checkMilestones, same ? 0 : 900);
   }
@@ -1503,6 +1544,7 @@
     var d = state.draft;
     if (a === "modal-bg") { if (e.target === el) { ui.modal = null; renderModal(); } return; }
     if (a === "modal-close") { ui.modal = null; renderModal(); return; }
+    if (a.indexOf("pr-") === 0) { if (Pr.onAction(a, v, el)) e.preventDefault(); return; }
     if (a === "leave-lesson") { stopSpeech(); return; }
     e.preventDefault();
     /* onboarding */
@@ -1576,6 +1618,7 @@
     if (a === "listen") { toggleListen(); return; }
     if (a === "answer") { answer(Number(v)); return; }
     if (a === "quiz-next") { quizNext(); return; }
+    if (a === "open-gift") { ui.lesson.phase = "gift"; ui.lastKey = ""; ui.dir = "fwd"; render(); return; }
     /* ritual */
     if (a === "rit-next") { ui.ritual.step++; ui.lastKey = ""; ui.dir = "fwd"; buzz(15); render(); return; }
     if (a === "rit-puff") { ui.ritual.puffAt = new Date(); ui.ritual.step = 3; ui.lastKey = ""; ui.dir = "fwd"; buzz(20); render(); return; }
@@ -1673,7 +1716,7 @@
   });
   window.addEventListener("hashchange", render);
   document.addEventListener("visibilitychange", function () {
-    if (document.hidden) { Store.save(state); stopSpeech(); }
+    if (document.hidden) { Pr.onHide(); Store.save(state); stopSpeech(); }
     else if (state.profile && !document.querySelector("input:focus, textarea:focus")) { ui.lastKey = ui.lastKey; render(); }
   });
   window.addEventListener("pagehide", function () { Store.save(state); });

@@ -32,7 +32,8 @@
       xp: 0,
       xpAwards: {},
       badges: [],
-      celebrated: []
+      celebrated: [],
+      practices: { done: {}, seen: [] }
     };
   }
 
@@ -180,6 +181,19 @@
     return out;
   }
 
+  function normalizePractices(raw) {
+    var out = { done: {}, seen: [] };
+    if (!raw || typeof raw !== "object") return out;
+    var d = raw.done && typeof raw.done === "object" ? raw.done : {};
+    for (var i = 1; i <= 7; i++) {
+      var it = d[String(i)];
+      if (!it || typeof it !== "object") continue;
+      out.done[String(i)] = { count: clamp(Math.round(num(it.count, 0)), 0, 100000), last: DATE_RE.test(it.last || "") ? it.last : null, firstAt: isoOrNull(it.firstAt) };
+    }
+    if (Array.isArray(raw.seen)) out.seen = raw.seen.map(Number).filter(function (n) { return n >= 1 && n <= 7; }).filter(function (n, k, a) { return a.indexOf(n) === k; });
+    return out;
+  }
+
   function normalize(raw) {
     var base = empty();
     if (!raw || typeof raw !== "object" || Array.isArray(raw)) return base;
@@ -225,6 +239,7 @@
       var ms = (window.CONTENT && window.CONTENT.milestones) || [];
       base.celebrated = ms.filter(function (m) { return el >= m.hours * 3600000; }).map(function (m) { return m.id; });
     }
+    base.practices = normalizePractices(raw.practices);
     base.version = 2;
     return base;
   }

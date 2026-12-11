@@ -53,6 +53,10 @@
       when: function (s) { return lessonDone(s, 1); } },
     { id: "lessons-all", icon: "📚", name: "Все 7 уроков", desc: "Подготовка пройдена",
       when: function (s) { for (var i = 1; i <= 7; i++) { if (!lessonDone(s, i)) return false; } return true; } },
+    { id: "practice-1", icon: "🧘", name: "Первая практика", desc: "Практика пройдена",
+      when: function (s) { return practicesDone(s) >= 1; } },
+    { id: "practices-all", icon: "🎁", name: "Все практики", desc: "7 из 7 пройдено",
+      when: function (s) { return practicesDone(s) >= 7; } },
     { id: "ritual", icon: "🕊️", name: "Первый день", desc: "Ритуал пройден",
       when: function (s) { return !!(s.ritual && s.ritual.quitAt); } },
     { id: "sos1", icon: "🌊", name: "{Пережил|Пережила} первую волну", desc: "SOS пройден",
@@ -79,6 +83,12 @@
     var lessons = state.prep && state.prep.lessons;
     var rec = lessons && lessons[String(id)];
     return !!(rec && rec.completedAt);
+  }
+
+  function practicesDone(state) {
+    var d = state.practices && state.practices.done;
+    if (!d) return 0;
+    return Object.keys(d).filter(function (k) { return d[k] && d[k].count > 0; }).length;
   }
 
   function moodDays(state) {

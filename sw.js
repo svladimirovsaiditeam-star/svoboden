@@ -1,5 +1,5 @@
 /* Свободен — offline shell. Bump CACHE when shipped files change. */
-var CACHE = "svoboden-v7";
+var CACHE = "svoboden-v8";
 /* Audio lives in its own cache so it is not re-downloaded on every release. Rename when the MP3 files change. */
 var AUDIO_CACHE = "svoboden-audio-1";
 var CLIPS = [
@@ -12,10 +12,13 @@ var ASSETS = [
   "./",
   "./index.html",
   "./css/app.css",
+  "./css/practices.css",
   "./js/content.js",
   "./js/logic.js",
   "./js/storage.js",
   "./js/audio-manifest.js",
+  "./js/practices-data.js",
+  "./js/practices.js",
   "./js/app.js",
   "./manifest.webmanifest",
   "./icons/apple-touch-icon.png",
