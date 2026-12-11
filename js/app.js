@@ -1,1582 +1,1593 @@
-/* Interface for «Свободен». Classic script, no build. */
+/* «Свободен» v6 — интерфейс. Обычный скрипт, без сборки. */
 (function () {
   var L = window.SvobodenLogic;
   var C = window.CONTENT;
   var Store = window.SvobodenStore;
   var app = document.getElementById("app");
-
   var state = Store.load();
-  var toast = "";
-  var toastTimer = null;
-  var saveTimer = null;
-  var sos = null;
-  var formError = "";
-  var preserveScroll = false;
-  var disclaimerChecked = false;
-  var ritualForm = { c1: false, c2: false, c3: false, when: "" };
-  var relapseForm = { note: "", ok: false };
-  var checkDraft = null;
-  var profileForm = null;
-  var resetArmed = false;
-  var resetText = "";
-  var dailyNote = "";
-  var dailyNoteDay = "";
-  var lastRoute = "";
+  var reduceMotion = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  var canSpeak = "speechSynthesis" in window && typeof window.SpeechSynthesisUtterance === "function";
 
-  var MOODS = [
-    { v: 1, label: "Тяжело" },
-    { v: 2, label: "Так себе" },
-    { v: 3, label: "Ровно" },
-    { v: 4, label: "Спокойно" },
-    { v: 5, label: "Легко" }
-  ];
+  var ui = {
+    lastKey: "", lastName: "", err: "", modal: null, lesson: null, ritual: null, sos: null,
+    profileForm: null, lookIdx: 1, aboutTab: /android/i.test(navigator.userAgent) ? "android" : "ios",
+    resetArmed: false, speaking: false, timers: [], breathTimers: [], noteText: ""
+  };
+  var FLOWS = ["lesson", "ritual", "sos", "profile", "reminders", "relapse", "about"];
+  var TABS = ["today", "path", "progress", "more"];
 
-  function esc(value) {
-    return String(value == null ? "" : value).replace(/[&<>"']/g, function (ch) {
+  /* ---------------- helpers ---------------- */
+  function esc(v) {
+    return String(v == null ? "" : v).replace(/[&<>"']/g, function (ch) {
       return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch];
     });
   }
-
-  function uid() {
-    return Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+  function isFemale() {
+    if (state.profile) return state.profile.gender === "female";
+    return !!(state.draft && state.draft.gender === "female");
   }
-
-  function parseNum(value) {
-    var raw = String(value == null ? "" : value).trim().replace(",", ".");
+  function g(m, f) { return isFemale() ? f : m; }
+  function tpl(s) {
+    var name = state.profile ? state.profile.name : (state.draft && state.draft.name) || "";
+    return String(s == null ? "" : s)
+      .replace(/\{([^{}|]*)\|([^{}]*)\}/g, function (_, m, f) { return g(m, f); })
+      .replace(/\{name\}/g, name);
+  }
+  function t(s) { return esc(tpl(s)); }
+  function uid() { return Date.now().toString(36) + Math.random().toString(36).slice(2, 7); }
+  function parseNum(v) {
+    var raw = String(v == null ? "" : v).trim().replace(",", ".").replace(/\s/g, "");
     if (!raw) return NaN;
     return Number(raw);
   }
-
-  function go(path) {
-    var next = "#" + path;
-    if (location.hash === next) render();
-    else location.hash = next;
+  function todayIso() { return L.localDate(new Date()); }
+  function plural(n, a, b, c) { return L.plural(n, a, b, c); }
+  function rand(list) { return list[Math.floor(Math.random() * list.length)]; }
+  function shuffle(a) {
+    var arr = a.slice();
+    for (var i = arr.length - 1; i > 0; i--) { var j = Math.floor(Math.random() * (i + 1)); var x = arr[i]; arr[i] = arr[j]; arr[j] = x; }
+    return arr;
   }
-
-  function parseRoute() {
-    var raw = (location.hash || "#/today").replace(/^#/, "");
-    if (raw.charAt(0) === "/") raw = raw.slice(1);
-    var parts = raw.split("/").filter(Boolean);
-    return { name: parts[0] || "today", rest: parts.slice(1) };
+  function isStandalone() {
+    return (window.matchMedia && window.matchMedia("(display-mode: standalone)").matches) || window.navigator.standalone === true;
+  }
+  function buzz(p) {
+    try {
+      if (!navigator.vibrate) return;
+      if (navigator.userActivation && !navigator.userActivation.hasBeenActive) return;
+      navigator.vibrate(p);
+    } catch (e) {}
   }
 
   function persist() {
+    var before = (state.badges || []).slice();
     state.badges = L.mergeBadges(state.badges, L.earnedBadgeIds(state, Date.now()));
     Store.save(state);
+    var fresh = state.badges.filter(function (id) { return before.indexOf(id) === -1; });
+    return fresh;
   }
-
-  function scheduleSave() {
-    clearTimeout(saveTimer);
-    saveTimer = setTimeout(persist, 280);
+  function badgeById(id) { return L.BADGES.filter(function (b) { return b.id === id; })[0]; }
+  function announceBadges(ids, delay) {
+    (ids || []).forEach(function (id, i) {
+      var b = badgeById(id);
+      if (!b) return;
+      setTimeout(function () { toast(b.icon + " Новый значок: " + tpl(b.name)); }, (delay || 1800) + i * 2200);
+    });
   }
-
-  function grant(id, amount) {
-    if (state.xpAwards[id]) return false;
-    state.xpAwards[id] = amount;
-    state.xp += amount;
+  function grant(key, amount) {
+    if (state.xpAwards[key] != null) return false;
+    state.xpAwards[key] = amount;
+    state.xp = (state.xp || 0) + amount;
     return true;
   }
 
-  function flash(message) {
-    toast = message;
+  var toastTimer = null;
+  function toast(msg, kind) {
+    var old = document.querySelector(".toast");
+    if (old) old.remove();
+    var el = document.createElement("div");
+    el.className = "toast" + (kind ? " " + kind : "");
+    el.setAttribute("role", "status");
+    el.textContent = msg;
+    document.body.appendChild(el);
     clearTimeout(toastTimer);
     toastTimer = setTimeout(function () {
-      toast = "";
-      var node = document.getElementById("toast");
-      if (node) node.remove();
-    }, 3400);
+      el.classList.add("out");
+      setTimeout(function () { el.remove(); }, 320);
+    }, 2400);
   }
 
-  function isStandalone() {
-    return window.matchMedia("(display-mode: standalone)").matches || window.navigator.standalone === true;
+  /* lightweight confetti */
+  function confetti() {
+    if (reduceMotion) return;
+    var cv = document.createElement("canvas");
+    cv.id = "confetti";
+    document.body.appendChild(cv);
+    var dpr = Math.min(2, window.devicePixelRatio || 1);
+    var W = window.innerWidth, H = window.innerHeight;
+    cv.width = W * dpr; cv.height = H * dpr;
+    var ctx = cv.getContext("2d");
+    ctx.scale(dpr, dpr);
+    var colors = ["#7A5CD1", "#8B6FE0", "#F58FB0", "#FFD27A", "#A98BEE", "#7FD8B4"];
+    var parts = [];
+    for (var i = 0; i < 130; i++) {
+      var a = -Math.PI / 2 + (Math.random() - 0.5) * 1.6;
+      var sp = 7 + Math.random() * 9;
+      parts.push({
+        x: W / 2 + (Math.random() - 0.5) * 80, y: H * 0.42, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp,
+        w: 6 + Math.random() * 6, h: 8 + Math.random() * 8, r: Math.random() * 6, vr: (Math.random() - 0.5) * 0.4,
+        c: colors[i % colors.length], round: Math.random() < 0.3
+      });
+    }
+    var start = performance.now();
+    function frame(now) {
+      var el = now - start;
+      ctx.clearRect(0, 0, W, H);
+      parts.forEach(function (p) {
+        p.vy += 0.28; p.vx *= 0.99; p.x += p.vx; p.y += p.vy; p.r += p.vr;
+        ctx.save();
+        ctx.globalAlpha = Math.max(0, 1 - Math.max(0, el - 2000) / 800);
+        ctx.translate(p.x, p.y); ctx.rotate(p.r); ctx.fillStyle = p.c;
+        if (p.round) { ctx.beginPath(); ctx.arc(0, 0, p.w / 2, 0, 6.3); ctx.fill(); }
+        else ctx.fillRect(-p.w / 2, -p.h / 2, p.w, p.h);
+        ctx.restore();
+      });
+      if (el < 2800) requestAnimationFrame(frame);
+      else cv.remove();
+    }
+    requestAnimationFrame(frame);
+  }
+  function celebrate(msg) {
+    confetti();
+    buzz([30, 60, 30, 60, 80]);
+    if (msg) toast(msg, "xp");
   }
 
-  function todayIso() { return L.localDate(new Date()); }
+  /* speech */
+  var ruVoice = null;
+  function pickVoice() {
+    if (!canSpeak) return;
+    var vs = window.speechSynthesis.getVoices() || [];
+    ruVoice = vs.filter(function (v) { return /^ru/i.test(v.lang); })[0] || null;
+  }
+  if (canSpeak) {
+    pickVoice();
+    try { window.speechSynthesis.onvoiceschanged = pickVoice; } catch (e) {}
+  }
+  function speak(text, onend) {
+    if (!canSpeak) { if (onend) onend(); return; }
+    var u = new SpeechSynthesisUtterance(String(text).replace(/[«»"]/g, ""));
+    u.lang = "ru-RU";
+    if (ruVoice) u.voice = ruVoice;
+    u.rate = 0.95;
+    var done = false;
+    function fin() { if (done) return; done = true; if (onend) onend(); }
+    u.onend = fin;
+    u.onerror = fin;
+    window.speechSynthesis.speak(u);
+  }
+  function stopSpeech() {
+    ui.speaking = false;
+    if (canSpeak) { try { window.speechSynthesis.cancel(); } catch (e) {} }
+  }
 
+  /* ---------------- art ---------------- */
+  function mascot(mood, w, cls) {
+    mood = mood || "happy";
+    var h = Math.round(w * 270 / 340);
+    var ink = "#3B2E3A";
+    var eyes, mouth, extra = "";
+    if (mood === "joy") {
+      eyes = '<path d="M216 286 q12 -18 24 0 M294 286 q12 -18 24 0" stroke="' + ink + '" stroke-width="8" fill="none" stroke-linecap="round"/>';
+      mouth = '<path d="M246 300 Q267 336 288 300 Z" fill="' + ink + '" stroke="' + ink + '" stroke-width="5" stroke-linejoin="round"/><ellipse cx="267" cy="318" rx="9" ry="5" fill="#FF8FA3"/>';
+    } else {
+      eyes = '<g class="m-eyes"><g fill="' + ink + '"><ellipse cx="228" cy="282" rx="11" ry="15"/><ellipse cx="306" cy="282" rx="11" ry="15"/></g><g fill="#fff"><circle cx="232" cy="277" r="4"/><circle cx="310" cy="277" r="4"/></g></g>';
+      if (mood === "concern") {
+        mouth = '<path d="M254 316 q13 -9 26 0" stroke="' + ink + '" stroke-width="7" fill="none" stroke-linecap="round"/>';
+        extra = '<path d="M212 258 L238 250 M322 258 L296 250" stroke="' + ink + '" stroke-width="6" stroke-linecap="round"/><path d="M412 230 q10 16 0 24 q-10 -8 0 -24z" fill="#A8CCF5"/>';
+      } else if (mood === "calm") {
+        mouth = '<path d="M254 306 q13 9 26 0" stroke="' + ink + '" stroke-width="7" fill="none" stroke-linecap="round"/>';
+      } else {
+        mouth = '<path d="M250 306 q17 18 34 0" stroke="' + ink + '" stroke-width="8" fill="none" stroke-linecap="round"/>';
+      }
+    }
+    return '<svg class="mascot ' + (cls || "") + '" viewBox="96 100 340 270" width="' + w + '" height="' + h + '" aria-hidden="true">' +
+      '<circle cx="372" cy="170" r="54" fill="' + (mood === "concern" ? "#FFE3A6" : "#FFD27A") + '"/>' +
+      '<path d="M166 354 H374 A48 48 0 0 0 422 306 V262 A74 74 0 0 0 369.4 191.1 A100 100 0 0 0 175.8 186.7 A78 78 0 0 0 131.6 306 H118 A48 48 0 0 0 166 354 Z" fill="#FFFFFF" stroke="#DDD2F0" stroke-width="5" stroke-linejoin="round"/>' +
+      eyes + mouth + extra +
+      '<ellipse cx="204" cy="308" rx="15" ry="9" fill="#FF9E8A" opacity="0.75"/><ellipse cx="330" cy="308" rx="15" ry="9" fill="#FF9E8A" opacity="0.75"/>' +
+      "</svg>";
+  }
+  function typed(text) {
+    return '<span class="type" data-type><span class="ghost">' + esc(text) + '</span><span class="live" aria-hidden="true"></span></span>';
+  }
+  function bubbleRow(text, mood, size, cls) {
+    return '<div class="mascot-row ' + (cls || "") + '">' + mascot(mood || "happy", size || 130, mood === "joy" ? "bounce" : (mood === "concern" ? "concern" : "float")) +
+      '<div class="bubble">' + typed(tpl(text)) + "</div></div>";
+  }
+  function ring(size, stroke, ratio, inner, cls) {
+    var r = (size - stroke) / 2;
+    var full = 2 * Math.PI * r;
+    var off = full * (1 - Math.max(0, Math.min(1, ratio)));
+    return '<div class="ring ' + (cls || "") + '" style="width:' + size + "px;height:" + size + 'px">' +
+      '<svg width="' + size + '" height="' + size + '" viewBox="0 0 ' + size + " " + size + '">' +
+      '<circle class="track" cx="' + size / 2 + '" cy="' + size / 2 + '" r="' + r + '" fill="none" stroke-width="' + stroke + '"/>' +
+      '<circle class="bar" data-ring-full="' + full.toFixed(2) + '" cx="' + size / 2 + '" cy="' + size / 2 + '" r="' + r + '" fill="none" stroke-width="' + stroke + '" stroke-dasharray="' + full.toFixed(2) + '" stroke-dashoffset="' + off.toFixed(2) + '" style="--full:' + full.toFixed(2) + '"/>' +
+      '</svg><div class="rt">' + inner + "</div></div>";
+  }
+  var ICONS = {
+    today: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M2 12h2M20 12h2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>',
+    path: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 19c4 0 4-6 8-6s4-6 8-6"/><circle cx="4" cy="19" r="1.6" fill="currentColor"/><circle cx="20" cy="7" r="1.6" fill="currentColor"/></svg>',
+    progress: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 20V12M10 20V6M16 20v-9M22 20H2"/></svg>',
+    more: '<svg viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="19" cy="12" r="2"/></svg>',
+    play: '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M8 5.5v13l10-6.5z"/></svg>',
+    heart: '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 21s-7.5-4.6-9.6-9.2C1 8.6 3 5 6.5 5c2 0 3.4 1 4.5 2.4C12.1 6 13.5 5 15.5 5 19 5 21 8.6 19.6 11.8 17.5 16.4 12 21 12 21z"/></svg>',
+    close: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>',
+    back: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M15 5l-7 7 7 7"/></svg>',
+    share: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12M8 7l4-4 4 4"/><path d="M6 11H5a1 1 0 0 0-1 1v8a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-8a1 1 0 0 0-1-1h-1"/></svg>',
+    plusSq: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="4" y="4" width="16" height="16" rx="4"/><path d="M12 8v8M8 12h8"/></svg>',
+    compass: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M15.5 8.5l-2 5-5 2 2-5z"/></svg>',
+    dots3: '<svg viewBox="0 0 24 24" fill="currentColor"><circle cx="12" cy="5" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="12" cy="19" r="2"/></svg>',
+    check: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7"/></svg>',
+    chrome: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="3.5"/><path d="M12 8.5h8M9 14l-4 6.5M15 14l-4.5 7"/></svg>'
+  };
+  function listenBtn(on) {
+    if (!canSpeak) return "";
+    return '<button class="listen press' + (on ? " on" : "") + '" data-action="listen">' + (on ? '<span class="eq"><i></i><i></i><i></i></span>Стоп' : "🎧 Слушать") + "</button>";
+  }
+  function dotsHtml(n, idx, attr) {
+    var s = '<div class="dots" ' + (attr || "") + ">";
+    for (var i = 0; i < n; i++) s += '<i class="' + (i === idx ? "on" : i < idx ? "done" : "") + '"></i>';
+    return s + "</div>";
+  }
+  function money(n, cur, d) { return L.formatMoney(n, cur || (state.profile && state.profile.currency) || "BYN", d); }
+
+  /* ---------------- lessons state ---------------- */
   function lessonRecord(id) {
     var key = String(id);
-    if (!state.prep.lessons) state.prep.lessons = {};
     if (!state.prep.lessons[key]) {
-      state.prep.lessons[key] = {
-        journal: "",
-        picked: [null, null, null],
-        solved: [false, false, false],
-        wrong: 0,
-        completedAt: null
-      };
+      state.prep.lessons[key] = { journal: "", picked: [null, null, null], solved: [false, false, false], wrong: 0, completedAt: null };
     }
-    var rec = state.prep.lessons[key];
-    if (!rec.picked || rec.picked.length !== 3) rec.picked = [null, null, null];
-    if (!rec.solved || rec.solved.length !== 3) rec.solved = [false, false, false];
-    return rec;
+    return state.prep.lessons[key];
   }
-
-  function lessonDone(id) {
-    var rec = state.prep.lessons && state.prep.lessons[String(id)];
-    return !!(rec && rec.completedAt);
+  function lessonDone(id) { var r = state.prep.lessons[String(id)]; return !!(r && r.completedAt); }
+  function doneCount() { var n = 0; for (var i = 1; i <= 7; i++) if (lessonDone(i)) n++; return n; }
+  function lessonAvail(id) { return L.lessonAvailable(state, id, todayIso()); }
+  function nextLessonId() { for (var i = 1; i <= 7; i++) if (!lessonDone(i)) return i; return null; }
+  function prepDay() {
+    if (!state.prep.startedOn) return 1;
+    return Math.max(1, Math.min(7, L.dayDiff(state.prep.startedOn, todayIso()) + 1));
   }
-
-  function doneCount() {
-    var n = 0;
-    for (var i = 1; i <= 7; i++) if (lessonDone(i)) n += 1;
-    return n;
+  function lessonById(id) { return C.lessons.filter(function (l) { return l.id === id; })[0]; }
+  function relDays(iso) {
+    var d = L.dayDiff(todayIso(), iso);
+    if (d <= 0) return "Сегодня";
+    if (d === 1) return "Завтра";
+    return "Через " + d + " " + plural(d, "день", "дня", "дней");
   }
+  function freeMode() { return !!(state.ritual && state.ritual.quitAt); }
+  function elapsed() { return L.quitElapsed(state, Date.now()); }
 
-  function nextLesson() {
-    var today = todayIso();
-    for (var i = 1; i <= 7; i++) {
-      if (!lessonDone(i)) return { id: i, available: L.lessonAvailable(state, i, today) };
-    }
-    return null;
-  }
-
-  function upsertJournal(source, text) {
-    var clean = String(text || "").trim().slice(0, 2000);
-    if (clean.length < 8) return;
-    for (var i = state.journal.length - 1; i >= 0; i--) {
-      if (state.journal[i].source === source) {
-        state.journal[i].text = clean;
-        return;
-      }
-    }
-    var now = new Date();
-    state.journal.push({
-      id: uid(),
-      at: now.toISOString(),
-      date: L.localDate(now),
-      source: source,
-      text: clean
-    });
-  }
-
-  function humanDate(iso) {
-    try {
-      return new Intl.DateTimeFormat("ru-RU", { day: "numeric", month: "long" }).format(L.parseLocalDate(iso));
-    } catch (e) { return iso || ""; }
-  }
-
-  function humanDateTime(iso) {
-    try {
-      return new Intl.DateTimeFormat("ru-RU", {
-        day: "numeric", month: "long", hour: "2-digit", minute: "2-digit"
-      }).format(new Date(iso));
-    } catch (e) { return iso || ""; }
-  }
-
-  function localInputValue(date) {
-    var p = function (n) { return String(n).padStart(2, "0"); };
-    return date.getFullYear() + "-" + p(date.getMonth() + 1) + "-" + p(date.getDate()) +
-      "T" + p(date.getHours()) + ":" + p(date.getMinutes());
-  }
-
-  function icon(name) {
-    var paths = {
-      today: '<circle cx="12" cy="12" r="3.2"></circle><path d="M12 3v1.6M12 19.4V21M3 12h1.6M19.4 12H21M5.4 5.4l1.1 1.1M17.5 17.5l1.1 1.1M18.6 5.4l-1.1 1.1M6.5 17.5l-1.1 1.1"></path>',
-      path: '<path d="M5 17l4-4 3 3 7-8"></path><path d="M14 8h5v5"></path>',
-      progress: '<circle cx="12" cy="12" r="8"></circle><path d="M12 8v4.5l3 1.5"></path>',
-      more: '<circle cx="6" cy="12" r="1.3" fill="currentColor" stroke="none"></circle><circle cx="12" cy="12" r="1.3" fill="currentColor" stroke="none"></circle><circle cx="18" cy="12" r="1.3" fill="currentColor" stroke="none"></circle>'
-    };
-    return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + paths[name] + "</svg>";
-  }
-
-  function prepBanner() {
-    if (state.ritual && state.ritual.quitAt) return "";
-    return '<aside class="banner"><strong>Пока идёт подготовка, вейпи как обычно.</strong><p>Не сокращай затяжки и не проверяй силу воли. Эти дни нужны, чтобы увидеть ловушку, а не чтобы терпеть.</p></aside>';
-  }
-
-  function toastHtml() {
-    if (!toast) return "";
-    return '<div id="toast" role="status">' + esc(toast) + "</div>";
-  }
-
-  function headerHtml() {
-    var quitAt = state.ritual && state.ritual.quitAt;
-    var right = quitAt
-      ? '<span class="mini-clock" data-live="mini"></span>'
-      : '<span class="mini-clock">' + doneCount() + " / 7</span>";
-    return '<header class="top"><a class="brand" href="#/today"><span class="mark" aria-hidden="true"></span>Свободен</a>' + right + "</header>";
-  }
-
-  function tabbar(route) {
-    function tab(href, name, label, svg) {
-      var active = route.name === name ? " active" : "";
-      var current = route.name === name ? ' aria-current="page"' : "";
-      return '<a class="tab' + active + '" href="' + href + '"' + current + ">" + icon(svg) + "<span>" + label + "</span></a>";
-    }
-    var sosActive = route.name === "sos" ? " active" : "";
-    return '<nav class="tabbar" aria-label="Разделы">' +
-      tab("#/today", "today", "Сегодня", "today") +
-      tab("#/journey", "journey", "Путь", "path") +
-      '<a class="tab-sos' + sosActive + '" href="#/sos" aria-label="Помощь при тяге">SOS</a>' +
-      tab("#/progress", "progress", "Прогресс", "progress") +
-      tab("#/more", "more", "Ещё", "more") +
-      "</nav>";
-  }
-
-  function frame(inner, route) {
-    var tabs = !!route;
-    var shellClass = tabs ? "shell" : "shell no-tabs";
-    return '<div class="' + shellClass + '"><div class="view">' +
-      (tabs ? headerHtml() : "") +
-      '<div class="view-inner" data-screen="' + esc(route ? route.name : "gate") + '">' +
-      toastHtml() + inner + "</div></div>" +
-      (tabs ? tabbar(route) : "") + "</div>";
-  }
-
-  function notifySlots() {
-    var reminders = state.settings.reminders;
-    var prep = !(state.ritual && state.ritual.quitAt);
-    var slots = [
-      {
-        id: "morning",
-        time: reminders.morning,
-        title: prep ? "Утренний урок" : "Утренняя отметка",
-        body: prep
-          ? "Открой «Свободен»: сегодняшний шаг подготовки."
-          : "Отметь настроение и тягу. Это занимает полминуты."
-      },
-      {
-        id: "evening",
-        time: reminders.evening,
-        title: "Вечерняя отметка",
-        body: "Как прошёл день? Коротко запиши настроение и тягу."
-      }
-    ];
-    (reminders.triggers || []).forEach(function (item) {
-      if (!item.time) return;
-      slots.push({
-        id: "t-" + item.id,
-        time: item.time,
-        title: "Частое место: " + L.triggerLabel(item.id),
-        body: "Если тянет — это волна, не приказ. Открой SOS."
-      });
-    });
-    return slots;
-  }
-
-  function reminderBanner() {
-    if (!state.profile) return "";
-    var now = new Date();
-    var hit = null;
-    notifySlots().forEach(function (slot) {
-      if (!hit && L.withinMinutes(now, slot.time, 30)) hit = slot;
-    });
-    if (!hit) return "";
-    return '<aside class="banner soft"><strong>' + esc(hit.title) + "</strong><p>" + esc(hit.body) + "</p></aside>";
-  }
-
-  function chips(items, selected, action) {
-    return '<div class="chips" role="group">' + items.map(function (item) {
-      var on = selected.indexOf(item.id) >= 0;
-      return '<button type="button" class="chip' + (on ? " on" : "") + '" data-action="' + action + '" data-id="' + esc(item.id) + '" aria-pressed="' + (on ? "true" : "false") + '">' + esc(item.label) + "</button>";
-    }).join("") + "</div>";
-  }
-
-  function field(label, control) {
-    return '<label class="field"><span>' + label + "</span>" + control + "</label>";
-  }
-
-  function textInput(name, value, opts) {
-    opts = opts || {};
-    return '<input data-field="' + name + '" type="text" value="' + esc(value) + '" inputmode="' + esc(opts.mode || "text") + '" placeholder="' + esc(opts.placeholder || "") + '" maxlength="' + (opts.max || 80) + '" autocomplete="' + esc(opts.auto || "off") + '" autocapitalize="' + esc(opts.cap || "off") + '">';
-  }
-
-  function refreshWeekHint() {
-    var node = document.getElementById("week-hint");
-    if (!node || !state.draft) return;
-    var pods = parseNum(state.draft.podsPerWeek);
-    var cost = parseNum(state.draft.costPerUnit);
-    var week = (isFinite(pods) ? pods : 0) * (isFinite(cost) ? cost : 0);
-    node.textContent = "Около " + L.formatMoney(week, state.draft.currency || "BYN") + " в неделю. Если цену не ведёшь — поставь 0.";
-  }
-
+  /* ---------------- onboarding ---------------- */
   function ensureDraft() {
     if (!state.draft) {
-      state.draft = {
-        step: 1, name: "", age: "", gender: "", years: "", dependency: "vape",
-        puffsPerDay: "", podsPerWeek: "", mlPerWeek: "", unitsPerMonth: "", mlPerUnit: "", costPerUnit: "", currency: "BYN",
-        triggers: [], attempts: "", attemptsNote: "", reason: ""
-      };
+      state.draft = { v: 2, step: 1, name: "", age: "", gender: "", vapeType: "", yearsRange: "", units: 0, unitsRange: "", ml: "",
+        price: "", priceUnknown: false, currency: L.detectCurrency(), triggers: [], customTrigger: "", reason: "" };
     }
-    if (!Array.isArray(state.draft.triggers)) state.draft.triggers = [];
+    if (!state.draft.currency) state.draft.currency = L.detectCurrency();
+    if (state.draft.step < 1) state.draft.step = 1;
     return state.draft;
   }
-
-  function validateStep(draft, step) {
+  function stepError(d, step) {
     if (step === 1) {
-      if (!String(draft.name || "").trim()) return "Как к тебе обращаться?";
+      if (!String(d.name).trim()) return "Напиши имя";
+      var age = parseNum(d.age);
+      if (!isFinite(age) || age < 1) return "Укажи возраст";
+      if (age < 18) return "Приложение только для взрослых 18+";
+      if (age > 100) return "Проверь возраст";
+      if (!d.gender) return "Выбери: мужчина или женщина";
     }
     if (step === 2) {
-      var age = parseNum(draft.age);
-      if (!isFinite(age) || age < 10 || age > 99) return "Укажи возраст числом.";
-      if (!draft.gender) return "Выбери вариант. «Не указывать» тоже подходит.";
+      if (!d.vapeType) return "Выбери, чем вейпишь";
+      if (!d.yearsRange) return "Выбери, как давно";
+      if (!(d.units > 0)) return "Выбери, сколько в месяц";
+      if (d.ml === "") return "Выбери объём или «Не знаю»";
+      var p = parseNum(d.price);
+      if (!d.priceUnknown && !(p > 0)) return "Впиши цену или нажми «Не знаю цену»";
     }
     if (step === 3) {
-      var years = parseNum(draft.years);
-      if (draft.years === "" || !isFinite(years) || years < 0 || years > 70) return "Сколько лет с никотином? Можно 1.5.";
+      if (!d.triggers.length) return "Отметь хотя бы один момент";
+      if (d.triggers.indexOf("custom") >= 0 && !String(d.customTrigger).trim()) return "Впиши свой вариант";
     }
-    if (step === 4 && draft.dependency !== "cigarettes") {
-      var upm = parseNum(draft.unitsPerMonth);
-      var mpu = draft.mlPerUnit === "" || draft.mlPerUnit == null ? 0 : parseNum(draft.mlPerUnit);
-      if (!isFinite(upm) || upm <= 0) return "Сколько флаконов или подов уходит в месяц? Хотя бы примерно.";
-      if (!isFinite(mpu) || mpu < 0) return "Объём — число в мл или оставь пустым.";
-    }
-    if (step === 4 && draft.dependency === "cigarettes") {
-      var puffs = parseNum(draft.puffsPerDay);
-      var pods = parseNum(draft.podsPerWeek);
-      var ml = draft.mlPerWeek === "" ? 0 : parseNum(draft.mlPerWeek);
-      if (!isFinite(puffs) || puffs < 0) return "Затяжки — число, хотя бы примерно.";
-      if (!isFinite(pods) || pods < 0) return "Сколько подов, флаконов или пачек в неделю?";
-      if (!isFinite(ml) || ml < 0) return "Миллилитры — число или оставь пустым.";
-      if (puffs <= 0 && pods <= 0) return "Нужна хотя бы одна цифра больше нуля: затяжки или расход в неделю.";
-    }
-    if (step === 5) {
-      var cost = parseNum(draft.costPerUnit);
-      if (!isFinite(cost) || cost < 0) return "Укажи цену. Если деньги не считаешь — поставь 0.";
-      if (!L.CURRENCIES[draft.currency]) return "Выбери валюту.";
-    }
-    if (step === 6 && (!draft.triggers || !draft.triggers.length)) {
-      return "Отметь хотя бы одно место, где рука тянется сама.";
-    }
-    if (step === 7) {
-      if (draft.attempts !== "") {
-        var attempts = parseNum(draft.attempts);
-        if (!isFinite(attempts) || attempts < 0) return "Сколько попыток? Ноль тоже честный ответ.";
-      }
-    }
-    if (step === 8 && String(draft.reason || "").trim().length < 8) {
-      return "Напиши хотя бы пару слов, почему ты хочешь бросить.";
+    if (step === 4) {
+      if (String(d.reason).trim().length < 2) return "Напиши свою причину";
     }
     return "";
   }
-
-  function profileFromDraft(draft) {
+  function draftProfile(d) {
+    var p = parseNum(d.price);
     return {
-      name: String(draft.name).trim().slice(0, 40),
-      age: Math.round(parseNum(draft.age)),
-      gender: draft.gender || "skip",
-      years: parseNum(draft.years) || 0,
-      dependency: draft.dependency || "vape",
-      puffsPerDay: parseNum(draft.puffsPerDay) || 0,
-      podsPerWeek: parseNum(draft.podsPerWeek) || 0,
-      mlPerWeek: draft.mlPerWeek === "" ? 0 : (parseNum(draft.mlPerWeek) || 0),
-      costPerUnit: parseNum(draft.costPerUnit) || 0,
-      currency: draft.currency || "BYN",
-      triggers: draft.triggers.slice(),
-      attempts: draft.attempts === "" ? 0 : Math.round(parseNum(draft.attempts) || 0),
-      attemptsNote: String(draft.attemptsNote || "").slice(0, 1000),
-      reason: String(draft.reason || "").trim().slice(0, 1000)
+      name: String(d.name).trim(), age: Math.round(parseNum(d.age)) || 0, gender: d.gender === "female" ? "female" : "male",
+      vapeType: d.vapeType || "pod", yearsRange: d.yearsRange || "1-3",
+      years: (L.YEARS.filter(function (y) { return y.id === d.yearsRange; })[0] || { years: 2 }).years,
+      unitsPerMonth: d.units || 0, mlPerUnit: d.ml === "unknown" ? 0 : (Number(d.ml) || 0),
+      costPerUnit: d.priceUnknown || !(p > 0) ? 0 : p, priceUnknown: !!d.priceUnknown || !(p > 0), currency: d.currency || "BYN",
+      triggers: d.triggers.slice(), customTrigger: String(d.customTrigger || "").trim(), reason: String(d.reason).trim()
     };
   }
-
-  function syncTriggerReminders(triggerIds) {
-    var prev = {};
-    (state.settings.reminders.triggers || []).forEach(function (item) { prev[item.id] = item.time; });
-    state.settings.reminders.triggers = triggerIds.map(function (id) {
-      var time = Object.prototype.hasOwnProperty.call(prev, id) ? prev[id] : (L.TRIGGER_DEFAULT_TIME[id] || "12:00");
-      return { id: id, time: time };
-    });
+  function usageHint(p) {
+    var parts = [];
+    var cost = L.monthlyCost(p);
+    if (cost > 0) parts.push(money(cost, p.currency, 0) + "/мес · " + money(cost * 12, p.currency, 0) + "/год");
+    var ml = L.monthlyMl(p);
+    if (ml > 0) parts.push(L.formatCount(ml, 0) + " мл в месяц");
+    return parts.join("<br>");
   }
 
-  function disclaimerHtml() {
-    var paras = C.disclaimer.paragraphs.map(function (p) { return "<p>" + esc(p) + "</p>"; }).join("");
-    return '<div class="center"><div class="mark-lg" aria-hidden="true"></div></div>' +
-      '<p class="kicker center">Личное приложение</p><h1 class="center">Свободен</h1>' +
-      '<article class="card">' + paras + "</article>" +
-      '<label class="check"><input type="checkbox" data-field="disclaimer" ' + (disclaimerChecked ? "checked" : "") + '><span>' + esc(C.disclaimer.checkbox) + "</span></label>" +
-      '<button type="button" class="btn" data-action="accept-disclaimer"' + (disclaimerChecked ? "" : " disabled") + ">" + esc(C.disclaimer.button) + "</button>";
+  function obTop(step) {
+    return '<div class="topbar">' +
+      (step > 1 ? '<button class="icon-btn" data-action="ob-back" aria-label="Назад">' + ICONS.back + "</button>" : '<span style="width:44px"></span>') +
+      dotsHtml(5, step - 1) + '<span style="width:44px"></span></div>';
+  }
+  function choice(action, value, on, icon, label, cls) {
+    return '<button type="button" class="choice ' + (cls || "") + (on ? " on" : "") + '" data-action="' + action + '" data-value="' + esc(value) + '" aria-pressed="' + (on ? "true" : "false") + '">' +
+      (icon ? '<span class="ic">' + icon + "</span>" : "") + "<span>" + esc(label) + "</span></button>";
+  }
+  function chip(action, value, on, label) {
+    return '<button type="button" class="chip' + (on ? " on" : "") + '" data-action="' + action + '" data-value="' + esc(value) + '" aria-pressed="' + (on ? "true" : "false") + '">' + esc(label) + "</button>";
+  }
+  function currencySelect(cur, field) {
+    return '<select class="input" style="width:auto;min-width:96px" data-field="' + field + '" aria-label="Валюта">' +
+      Object.keys(L.CURRENCIES).map(function (id) { return '<option value="' + id + '"' + (id === cur ? " selected" : "") + ">" + esc(L.CURRENCIES[id].label) + "</option>"; }).join("") + "</select>";
   }
 
   function onboardHtml() {
-    var draft = ensureDraft();
-    var step = draft.step;
-    var titles = ["", "Как тебя зовут", "Возраст и пол", "Стаж", "Сколько уходит", "Деньги", "Где тянет", "Прошлые попытки", "Твоя причина", "Начинаем сегодня"];
+    var d = ensureDraft();
+    var s = d.step;
+    function r() { return " rise"; }
     var body = "";
-    var copy = L.usageCopy(draft.dependency || "vape");
-    if (step === 1) {
-      body = field("Имя", textInput("name", draft.name, { placeholder: "Например, Стас", auto: "given-name", cap: "words", max: 40 }));
-    }
-    if (step === 2) {
-      body = field("Возраст", textInput("age", draft.age, { mode: "numeric", placeholder: "Например, 28", max: 3 })) +
-        '<p class="label">Пол — только чтобы анкета была полной. Тексты одинаковые.</p>' +
-        chips(L.GENDERS, draft.gender ? [draft.gender] : [], "set-gender");
-    }
-    if (step === 3) {
-      body = field("Сколько лет вейпишь или куришь", textInput("years", draft.years, { mode: "decimal", placeholder: "Например, 4 или 1.5", max: 6 })) +
-        '<p class="label">Что это сейчас</p>' +
-        chips(L.DEPS, [draft.dependency || "vape"], "set-dep");
-    }
-    if (step === 4 && draft.dependency !== "cigarettes") {
-      body = field("Сколько флаконов или подов уходит в месяц", textInput("unitsPerMonth", draft.unitsPerMonth, { mode: "decimal", placeholder: "Например, 6", max: 6 })) +
-        field("Сколько мл в одном флаконе или поде", textInput("mlPerUnit", draft.mlPerUnit, { mode: "decimal", placeholder: "Можно пусто, например 30", max: 6 }));
-    } else if (step === 4) {
-      body = field(copy.puffs, textInput("puffsPerDay", draft.puffsPerDay, { mode: "decimal", placeholder: "Например, 150", max: 6 })) +
-        field(copy.pods, textInput("podsPerWeek", draft.podsPerWeek, { mode: "decimal", placeholder: "Например, 2", max: 6 }));
-      if (!copy.hideMl) {
-        body += field(copy.ml, textInput("mlPerWeek", draft.mlPerWeek, { mode: "decimal", placeholder: "Можно пусто", max: 6 }));
-      }
-    }
-    if (step === 5) {
-      var pods = parseNum(draft.podsPerWeek);
-      var cost = parseNum(draft.costPerUnit);
-      var week = (isFinite(pods) ? pods : 0) * (isFinite(cost) ? cost : 0);
-      body = field(copy.cost, textInput("costPerUnit", draft.costPerUnit, { mode: "decimal", placeholder: "Например, 15", max: 10 })) +
-        '<p class="label">Валюта</p>' +
-        chips(Object.keys(L.CURRENCIES).map(function (id) { return { id: id, label: L.CURRENCIES[id].label }; }), [draft.currency || "BYN"], "set-currency") +
-        '<p class="hint" id="week-hint">Около ' + esc(L.formatMoney(week, draft.currency || "BYN")) + " в неделю. Если цену не ведёшь — поставь 0.</p>";
-    }
-    if (step === 6) {
-      body = "<p>Отметь всё, где рука тянется сама. Потом из этого соберём напоминания.</p>" +
-        chips(L.TRIGGERS, draft.triggers, "toggle-trigger");
-    }
-    if (step === 7) {
-      body = field("Сколько раз уже пытался остановиться", textInput("attempts", draft.attempts, { mode: "numeric", placeholder: "0, если ни разу", max: 4 })) +
-        field("Что тогда происходило — по желанию", '<textarea data-field="attemptsNote" maxlength="1000">' + esc(draft.attemptsNote) + "</textarea>");
-    }
-    if (step === 8) {
-      body = "<p>Напиши своими словами, почему ты хочешь бросить вейп. Приложение будет показывать эту причину, когда захочется затянуться.</p>" +
-        '<p class="hint">Например: «Хочу нормально дышать на тренировке», «Не хочу, чтобы сын видел меня с вейпом», «Надоело тратить деньги и зависеть от зарядки и подов».</p>' +
-        field("Почему ты хочешь бросить", '<textarea data-field="reason" maxlength="1000">' + esc(draft.reason) + "</textarea>");
-    }
-    if (step === 9) {
-      var profile = profileFromDraft(draft);
-      var triggers = profile.triggers.map(L.triggerLabel).join(", ");
-      body = '<article class="card"><p><b>' + esc(profile.name) + "</b>, " + esc(String(profile.age)) + "</p>" +
-        "<p>" + esc(L.DEPS.filter(function (d) { return d.id === profile.dependency; })[0].label) +
-        ", около " + esc(String(profile.years)) + " лет</p>" +
-        (profile.dependency !== "cigarettes"
-          ? "<p>Около " + esc(String(draft.unitsPerMonth)) + " флаконов или подов в месяц" + (draft.mlPerUnit ? " по " + esc(String(draft.mlPerUnit)) + " мл" : "") + "</p>"
-          : "<p>" + esc(L.formatCount(profile.puffsPerDay)) + " " + esc(L.puffWord(profile.dependency, profile.puffsPerDay)) +
-        " в день · " + esc(L.formatCount(profile.podsPerWeek)) + " " + esc(L.unitWord(profile.dependency, profile.podsPerWeek)) + " в неделю</p>") +
-        "<p>Около " + esc(L.formatMoney(L.weeklyCost(profile), profile.currency)) + " в неделю</p>" +
-        "<p>" + esc(triggers) + "</p>" +
-        '<p class="quote">' + esc(profile.reason) + "</p></article>" +
-        "<p>С сегодняшнего дня начнётся подготовка: 7 уроков, по одному в календарный день. В эти дни вейпи как обычно. Сокращать затяжки и терпеть не нужно. Ритуал последней затяжки будет после седьмого урока.</p>";
-    }
-    var back = step > 1 ? '<button type="button" class="btn secondary" data-action="onboard-back">Назад</button>' : "";
-    var nextLabel = step === 9 ? "Начать подготовку сегодня" : "Дальше";
-    return '<p class="kicker">Шаг ' + step + " из 9</p><h1>" + esc(titles[step]) + "</h1>" +
-      '<div class="progress-top" aria-hidden="true"><span style="width:' + Math.round(step / 9 * 100) + '%"></span></div>' +
-      '<form data-form="onboard">' + body +
-      '<p class="form-error" role="alert">' + esc(formError) + "</p>" +
-      '<button type="submit" class="btn">' + nextLabel + "</button>" + back + "</form>";
-  }
-
-  function installLine() {
-    if (isStandalone()) return "";
-    return '<p class="hint"><a href="#/about">Как поставить на экран «Домой»</a> — в Safari, без магазина приложений.</p>';
-  }
-
-  function reasonCard() {
-    if (!state.profile || !state.profile.reason) return "";
-    return '<article class="card"><p class="kicker">Твоя причина</p><p class="quote">' + esc(state.profile.reason) + "</p></article>";
-  }
-
-  function todayHtml() {
-    var profile = state.profile;
-    var quitAt = state.ritual && state.ritual.quitAt;
-    var html = '<p class="hello">Привет, ' + esc(profile.name) + "</p>" + prepBanner() + reminderBanner() + installLine();
-    if (!quitAt) html += prepToday();
-    else html += postToday();
-    html += reasonCard();
-    return html;
-  }
-
-  function prepToday() {
-    var next = nextLesson();
-    var html = '<p class="kicker">Подготовка · ' + doneCount() + " из 7</p>";
-    if (!next) {
-      html += "<h1>Пора поставить границу</h1><p>Семь уроков отмечены. Ритуал — спокойное «я свободен», не экзамен.</p>" +
-        '<a class="btn" href="#/ritual">Ритуал последней затяжки</a>';
-      return html;
-    }
-    var lesson = C.lessons[next.id - 1];
-    if (next.available) {
-      var rec = lessonRecord(next.id);
-      var started = !!(rec.journal || rec.picked.some(function (x) { return x !== null; }));
-      html += "<h1>Сегодняшний урок</h1>" +
-        '<article class="card hero"><p class="kicker">Урок ' + next.id + " открыт</p><h2>" + esc(lesson.title) + "</h2><p>" + esc(lesson.paragraphs[0]) + "</p>" +
-        '<a class="btn" href="#/lesson/' + next.id + '">' + (started ? "Продолжить урок" : "Открыть урок") + "</a></article>";
+    var btn = "Дальше";
+    if (s === 1) {
+      body = bubbleRow("Привет! Давай знакомиться", "happy", 120, "rise") +
+        '<div class="field' + r() + '"><label class="label" for="f-name">Как тебя зовут?</label><input id="f-name" class="input" data-field="ob.name" value="' + esc(d.name) + '" placeholder="Имя" autocomplete="given-name" maxlength="40"></div>' +
+        '<div class="field' + r() + '"><label class="label" for="f-age">Сколько тебе лет?</label><input id="f-age" class="input" style="max-width:140px" data-field="ob.age" value="' + esc(d.age) + '" placeholder="Возраст" inputmode="numeric" maxlength="3"></div>' +
+        '<div class="field' + r() + '"><span class="label">Ты</span><div class="choice-grid">' +
+        choice("ob-gender", "male", d.gender === "male", "🙋‍♂️", "Мужчина", "big") + choice("ob-gender", "female", d.gender === "female", "🙋‍♀️", "Женщина", "big") + "</div></div>";
+    } else if (s === 2) {
+      var vt = L.vapeType(d.vapeType || "pod");
+      body = '<h1 class="h1' + r() + '">Твой вейп</h1>' +
+        '<div class="field' + r() + '"><span class="label">Чем вейпишь?</span><div class="choice-grid three">' +
+        L.VAPE_TYPES.map(function (v) { return choice("ob-type", v.id, d.vapeType === v.id, v.icon, v.label); }).join("") + "</div></div>" +
+        '<div class="field' + r() + '"><span class="label">Как давно?</span><div class="chips grid4">' +
+        L.YEARS.map(function (y) { return chip("ob-years", y.id, d.yearsRange === y.id, y.id === "5+" ? "5+ лет" : y.label); }).join("") + "</div></div>" +
+        '<div class="field' + r() + '"><span class="label">' + esc(vt.ask) + '</span><div class="chips grid4">' +
+        L.UNIT_RANGES.map(function (u) { return chip("ob-units", u.id, d.unitsRange === u.id, u.id === "10+" ? "10+" : u.label); }).join("") + "</div>" +
+        (d.units > 0 ? '<div class="stepper"><span class="muted small">Точнее:</span><button type="button" data-action="ob-units-step" data-value="-1" aria-label="Меньше">−</button><span class="val">' + d.units + '</span><button type="button" data-action="ob-units-step" data-value="1" aria-label="Больше">+</button></div>' : "") + "</div>" +
+        '<div class="field' + r() + '"><span class="label">' + esc(vt.mlAsk) + '</span><div class="chips">' +
+        L.ML_OPTIONS.map(function (m) { return chip("ob-ml", m, Number(d.ml) === m, m + " мл"); }).join("") + chip("ob-ml", "unknown", d.ml === "unknown", "Не знаю") + "</div></div>" +
+        '<div class="field' + r() + '"><span class="label">Цена за ' + esc(vt.unit[0]) + '</span>' +
+        (d.priceUnknown ? "" : '<div class="row"><input class="input" data-field="ob.price" value="' + esc(d.price) + '" placeholder="Например, 15" inputmode="decimal" maxlength="9">' + currencySelect(d.currency, "ob.currency") + "</div>") +
+        '<div class="chips" style="margin-top:10px">' + chip("ob-price-unknown", "1", d.priceUnknown, "Не знаю цену") + "</div>" +
+        '<div class="hint" id="usage-hint">' + usageHint(draftProfile(d)) + "</div></div>";
+    } else if (s === 3) {
+      body = '<h1 class="h1' + r() + '">Когда ты обычно берёшь вейп?</h1>' +
+        '<p class="sub' + r() + '">Выбери моменты, в которые ты чаще всего затягиваешься. Можно отметить несколько.</p>' +
+        '<div class="choice-grid' + r() + '" style="margin-top:18px">' +
+        L.TRIGGERS.map(function (tr) { return choice("ob-trigger", tr.id, d.triggers.indexOf(tr.id) >= 0, tr.icon, tr.label); }).join("") +
+        choice("ob-trigger", "custom", d.triggers.indexOf("custom") >= 0, "✍️", "Свой вариант", "wide") + "</div>" +
+        (d.triggers.indexOf("custom") >= 0 ? '<div class="field"><input class="input" data-field="ob.customTrigger" value="' + esc(d.customTrigger) + '" placeholder="Например, в дороге" maxlength="60"></div>' : "");
+    } else if (s === 4) {
+      var ex = ["Дышать свободно", "Здоровье", "Деньги", "Семья и дети", "Не зависеть от вейпа", "Спорт"];
+      body = '<h1 class="h1' + r() + '">Почему ты хочешь бросить вейп?</h1>' +
+        '<p class="sub' + r() + '">Напиши своими словами</p>' +
+        '<div class="field' + r() + '"><textarea class="textarea" data-field="ob.reason" placeholder="Моя причина…" maxlength="300">' + esc(d.reason) + "</textarea></div>" +
+        '<div class="chips' + r() + '" style="margin-top:14px">' + ex.map(function (e) { return chip("ob-reason", e, d.reason === e, e); }).join("") + "</div>";
     } else {
-      var when = L.lessonUnlockDate(state.prep.startedOn, next.id);
-      html += "<h1>На сегодня достаточно</h1>" +
-        '<article class="card"><p class="kicker">Следующий урок</p><h2>' + esc(lesson.title) + "</h2>" +
-        "<p>Откроется " + esc(humanDate(when)) + ", после полуночи. Спешить не нужно: вейпи как обычно и замечай.</p>" +
-        '<p class="clock-sub" data-live="countdown"></p></article>' +
-        '<p class="hint">Если проверяешь приложение, уроки можно открыть раньше в разделе «Ещё».</p>';
+      var p = draftProfile(d);
+      var u = L.vapeType(p.vapeType);
+      var path = "";
+      for (var k = 1; k <= 7; k++) path += '<i style="--i:' + k + '">' + k + "</i>";
+      path += '<span class="arrow">›</span><i class="big" style="--i:8">🕊️</i><span class="arrow">›</span><i class="fin" style="--i:9">' + esc(g("Свободен", "Свободна")) + "</i>";
+      var cost = L.monthlyCost(p);
+      body = bubbleRow("Всё готово, " + p.name + "! Начнём?", "joy", 120, "rise") +
+        '<div class="card' + r() + '"><div class="card-title">Твой путь</div><div class="mini-path">' + path + '</div>' +
+        '<p class="h3 center" style="margin-top:16px">7 дней вейпишь как обычно.<br>Терпеть не нужно.</p></div>' +
+        '<div class="stats' + r() + '" style="grid-template-columns:1fr 1fr">' +
+        '<div class="stat"><div class="se">' + u.icon + '</div><div class="sv">' + L.formatCount(p.unitsPerMonth) + '</div><div class="sl">' + esc(L.unitWord(p.vapeType, p.unitsPerMonth)) + " в месяц" + (p.mlPerUnit ? " · " + L.formatCount(L.monthlyMl(p), 0) + " мл" : "") + "</div></div>" +
+        '<div class="stat"><div class="se">💸</div><div class="sv">' + (cost > 0 ? money(cost * 12, p.currency, 0) : "—") + '</div><div class="sl">' + (cost > 0 ? "в год · " + money(cost, p.currency, 0) + " в месяц" : "цена не указана") + "</div></div></div>";
+      btn = "Начать путь";
     }
-    html += '<a class="btn secondary" href="#/journey">Весь путь</a>';
-    return html;
-  }
-
-  function syncDailyNote() {
-    var today = todayIso();
-    if (dailyNoteDay !== today) {
-      dailyNoteDay = today;
-      var task = state.dailyTasks[today];
-      dailyNote = task && task.note ? task.note : "";
-    }
-  }
-
-  function checkinLine(slot) {
-    var today = todayIso();
-    var found = (state.checkins || []).filter(function (item) { return item.date === today && item.slot === slot; })[0];
-    var label = slot === "morning" ? "Утро" : "Вечер";
-    if (!found) {
-      return '<a class="btn" href="#/checkin/' + slot + '">Отметить: ' + label.toLowerCase() + "</a>";
-    }
-    var mood = MOODS.filter(function (m) { return m.v === found.mood; })[0];
-    return '<p>' + label + ": " + esc(mood ? mood.label.toLowerCase() : "") + ", тяга " + esc(String(found.craving)) + "/10. " +
-      '<a href="#/checkin/' + slot + '">Изменить</a></p>';
-  }
-
-  function postToday() {
-    syncDailyNote();
-    var now = Date.now();
-    var day = L.calendarDayNumber(state.ritual.quitAt, now);
-    var phaseId = L.phaseForDay(day);
-    var phase = L.PHASES[phaseId];
-    var tip = L.tipForDay(C.tips, day);
-    var today = todayIso();
-    var task = state.dailyTasks[today];
-    var split = L.splitDuration(L.quitElapsed(state, now));
-    var places = state.profile.triggers.map(L.triggerLabel).join(", ");
-    var html = '<p class="kicker">' + esc(phase.title) + " · день " + day + "</p><h1>" + esc(phase.subtitle) + "</h1>" +
-      '<div class="clock-hero"><div class="clock-num" data-live="days">' + split.days + '</div><div class="clock-unit" data-live="days-word">' +
-      esc(L.plural(split.days, "день", "дня", "дней")) + '</div><div class="clock-sub" data-live="hms">' + esc(L.formatHms(L.quitElapsed(state, now))) + "</div></div>";
-    if (state.ritual.disposed === "soon") {
-      html += '<article class="card"><h2>Убери крючок сегодня</h2><p>Устройство и запасы ещё не отмечены как убранные. Свободному человеку нечего доставать вечером.</p>' +
-        '<button type="button" class="btn" data-action="disposed" data-kind="done">Готово: я убрал</button></article>';
-    }
-    html += '<article class="card hero"><p class="kicker">Практика дня</p><h2>' + esc(tip.title) + "</h2><p>" + esc(tip.text) + "</p><p class=\"prompt\">" + esc(tip.task) + "</p>" +
-      '<label class="field"><span>Заметка, если хочется</span><textarea id="daily-note" data-field="daily-note" maxlength="2000">' + esc(dailyNote) + "</textarea></label>" +
-      (task ? '<p class="done-note">На сегодня отмечено.</p>' : '<button type="button" class="btn" data-action="daily-done">Сделал практику дня</button>') +
-      "</article>";
-    html += '<section class="card"><h2>Отметки</h2>' + checkinLine("morning") + checkinLine("evening") + "</section>";
-    if (places) html += '<p class="hint">Твои частые места: ' + esc(places) + ". Если накроет — кнопка SOS внизу.</p>";
-    html += '<a class="btn quiet" href="#/relapse">Был срыв</a>';
-    return html;
-  }
-
-  function journeyHtml() {
-    var today = todayIso();
-    var html = prepBanner() + "<h1>Семь дней подготовки</h1>" +
-      "<p>Урок открывается раз в календарный день, начиная с сегодня. Если пропустишь день, ничего не сгорает — можно наверстать.</p>";
-    if (state.settings.earlyUnlock) html += '<p class="hint">Сейчас включено раннее открытие уроков.</p>';
-    html += '<ol class="path">';
-    C.lessons.forEach(function (lesson) {
-      var open = L.lessonAvailable(state, lesson.id, today);
-      var done = lessonDone(lesson.id);
-      var cls = done ? "done" : (open ? "now" : "locked");
-      var status = done ? "Отмечен" : (open ? "Открыт" : "Откроется " + humanDate(L.lessonUnlockDate(state.prep.startedOn, lesson.id)));
-      html += '<li class="' + cls + '"><span class="dot" aria-hidden="true"></span>';
-      if (open || done) {
-        html += '<a href="#/lesson/' + lesson.id + '"><b>Урок ' + lesson.id + ". " + esc(lesson.title) + "</b><br><span class=\"muted\">" + esc(status) + "</span></a>";
-      } else {
-        html += '<div class="node"><b>Урок ' + lesson.id + ". " + esc(lesson.title) + '</b><br><span class="muted">' + esc(status) + "</span></div>";
-      }
-      html += "</li>";
-    });
-    var ritualOpen = lessonDone(7);
-    var ritualDone = !!(state.ritual && state.ritual.quitAt);
-    html += '<li class="' + (ritualDone ? "done" : (ritualOpen ? "now" : "locked")) + '"><span class="dot"></span>';
-    if (ritualOpen) {
-      html += '<a href="#/ritual"><b>Ритуал последней затяжки</b><br><span class="muted">' + (ritualDone ? "Состоялся" : "Открыт") + "</span></a>";
-    } else {
-      html += '<div class="node"><b>Ритуал последней затяжки</b><br><span class="muted">После седьмого урока</span></div>';
-    }
-    html += "</li></ol>";
-    return html;
-  }
-
-  function lessonHtml(id) {
-    var lesson = C.lessons.filter(function (item) { return item.id === id; })[0];
-    if (!lesson) return "<h1>Такого урока нет</h1>";
-    var today = todayIso();
-    var open = L.lessonAvailable(state, id, today);
-    var html = '<a class="back" href="#/journey">К пути</a>' + prepBanner();
-    if (!open) {
-      var when = L.lessonUnlockDate(state.prep.startedOn, id);
-      return html + '<p class="kicker">Урок ' + id + "</p><h1>" + esc(lesson.title) + "</h1>" +
-        "<p>Этот урок откроется " + esc(humanDate(when)) + ".</p>" +
-        "<p>Пока можно жить и вейпить как обычно. Раннее открытие есть в «Ещё» — только если проверяешь приложение.</p>";
-    }
-    var rec = lessonRecord(id);
-    var done = !!rec.completedAt;
-    html += '<p class="kicker">Урок ' + id + " из 7</p><h1>" + esc(lesson.title) + "</h1>";
-    lesson.paragraphs.forEach(function (paragraph) { html += "<p>" + esc(paragraph) + "</p>"; });
-    html += '<section class="card task"><h2>' + esc(lesson.task.title) + "</h2><p>" + esc(lesson.task.text) + '</p><p class="prompt">' + esc(lesson.task.prompt) + "</p>" +
-      '<textarea data-field="lesson-journal" data-lesson="' + id + '" maxlength="2000">' + esc(rec.journal) + "</textarea></section>";
-    html += '<section class="quiz"><h2>Три вопроса</h2><p class="muted">Это не экзамен. Ошибиться можно.</p>';
-    lesson.quiz.forEach(function (question, qi) {
-      var solved = !!rec.solved[qi];
-      var picked = rec.picked[qi];
-      html += '<article class="card q"><p class="q-title">' + (qi + 1) + ". " + esc(question.q) + "</p>";
-      question.options.forEach(function (option, oi) {
-        var cls = "option";
-        if ((solved || done) && oi === question.correct) cls += " right";
-        else if (picked === oi && !solved) cls += " wrong";
-        var disabled = (solved || done) ? " disabled" : "";
-        html += '<button type="button" class="' + cls + '" data-action="quiz" data-lesson="' + id + '" data-q="' + qi + '" data-i="' + oi + '"' + disabled + ">" + esc(option) + "</button>";
-      });
-      if (picked !== null && picked !== undefined) html += '<p class="explain">' + esc(question.explain) + "</p>";
-      html += "</article>";
-    });
-    html += "</section>";
-    if (!done) {
-      html += '<p class="form-error" role="alert">' + esc(formError) + "</p>" +
-        '<button type="button" class="btn" data-action="complete-lesson" data-id="' + id + '">Завершить урок</button>';
-    } else {
-      html += '<p class="done-note">Урок отмечен. Можно перечитать в любой день.</p>';
-      if (id === 7 && !(state.ritual && state.ritual.quitAt)) html += '<a class="btn" href="#/ritual">Перейти к ритуалу</a>';
-      else html += '<a class="btn secondary" href="#/today">На сегодня</a>';
-    }
-    return html;
-  }
-
-  function ritualHtml() {
-    var html = '<a class="back" href="#/journey">К пути</a>';
-    if (!lessonDone(7)) {
-      return html + "<h1>Сначала седьмой урок</h1><p>Ритуал открывается после него. До тех пор вейпи как обычно.</p>";
-    }
-    if (state.ritual.quitAt && state.ritual.disposed) {
-      return html + "<h1>Граница уже стоит</h1><p>Последняя затяжка: " + esc(humanDateTime(state.ritual.quitAt)) + ".</p>" +
-        '<a class="btn" href="#/today">На сегодня</a>';
-    }
-    if (state.ritual.quitAt && !state.ritual.disposed) {
-      return html + "<h1>Убери крючок</h1>" +
-        C.ritual.paragraphs.slice(3).map(function (p) { return "<p>" + esc(p) + "</p>"; }).join("") +
-        '<button type="button" class="btn" data-action="disposed" data-kind="done">Я убрал устройство и запасы</button>' +
-        '<button type="button" class="btn secondary" data-action="disposed" data-kind="soon">Уберу в ближайший час</button>';
-    }
-    if (!ritualForm.when) ritualForm.when = localInputValue(new Date());
-    html += '<p class="kicker">После подготовки</p><h1>' + esc(C.ritual.title) + "</h1>";
-    C.ritual.paragraphs.forEach(function (p) { html += "<p>" + esc(p) + "</p>"; });
-    html += '<form data-form="ritual">';
-    C.ritual.checks.forEach(function (item) {
-      html += '<label class="check"><input type="checkbox" data-action="ritual-check" data-key="' + item.id + '"' + (ritualForm[item.id] ? " checked" : "") + "><span>" + esc(item.text) + "</span></label>";
-    });
-    html += field("Время последней затяжки", '<input data-field="ritual-when" type="datetime-local" value="' + esc(ritualForm.when) + '" max="' + esc(localInputValue(new Date())) + '">');
-    html += '<p class="hint">Если она уже была раньше сегодня — поставь то время, не будущее.</p>';
-    html += '<p class="form-error" role="alert">' + esc(formError) + "</p>";
-    html += '<button type="submit" class="btn">Это была последняя затяжка</button></form>';
-    return html;
-  }
-
-  function levelCard() {
-    var level = L.levelForXp(state.xp || 0);
-    var next = level.next
-      ? "<p>Ещё " + esc(String(level.next.min - (state.xp || 0))) + " XP до «" + esc(level.next.name) + "».</p>"
-      : "<p>Верхний уровень. Дальше идут только дни и значки срока.</p>";
-    return '<article class="card"><p class="kicker">Уровень ' + level.index + " из " + level.total + "</p><h2>" + esc(level.current.name) + "</h2>" +
-      '<div class="bar" aria-hidden="true"><span style="width:' + Math.round(level.ratio * 100) + '%"></span></div>' +
-      "<p>" + esc(String(state.xp || 0)) + " XP. Уровень — про участие. Значки срока — про время.</p>" + next + "</article>";
-  }
-
-  function badgesHtml() {
-    var have = {};
-    (state.badges || []).forEach(function (id) { have[id] = true; });
-    return L.BADGES.map(function (badge) {
-      var on = !!have[badge.id];
-      return '<li class="badge' + (on ? " on" : "") + '"><b>' + (on ? "✓ " : "") + esc(badge.name) + "</b><span>" + esc(badge.desc) + "</span></li>";
-    }).join("");
-  }
-
-  function progressHtml() {
-    var profile = state.profile;
-    var quitAt = state.ritual && state.ritual.quitAt;
-    var now = Date.now();
-    var html = "<h1>Свобода</h1>";
-    if (!quitAt) {
-      html += '<div class="clock-hero"><div class="clock-num">' + doneCount() + '</div><div class="clock-unit">уроков из 7</div></div>' +
-        "<p>Таймер начнётся в момент ритуала. Сейчас неделя стоит около " + esc(L.formatMoney(L.weeklyCost(profile), profile.currency)) + ".</p>";
-    } else {
-      var ms = L.quitElapsed(state, now);
-      var split = L.splitDuration(ms);
-      html += '<div class="clock-hero"><div class="clock-num" data-live="days">' + split.days + '</div>' +
-        '<div class="clock-unit" data-live="days-word">' + esc(L.plural(split.days, "день", "дня", "дней")) + "</div>" +
-        '<div class="clock-sub" data-live="hms">' + esc(L.formatHms(ms)) + "</div>" +
-        '<p class="hint">С ' + esc(humanDateTime(quitAt)) + "</p></div>";
-      var puffs = L.puffsAvoided(profile, quitAt, now);
-      var pods = L.podsAvoided(profile, quitAt, now);
-      html += '<div class="stats">' +
-        '<div class="stat"><b data-live="money">' + esc(L.formatMoney(L.moneySaved(profile, quitAt, now), profile.currency)) + "</b><small>не потрачено</small></div>" +
-        '<div class="stat"><b><span data-live="pods">' + esc(L.formatCount(pods)) + "</span></b><small>" + esc(L.unitWord(profile.dependency, pods)) + " не куплено</small></div>" +
-        (profile.puffsPerDay > 0 ? '<div class="stat"><b><span data-live="puffs">' + esc(L.formatCount(puffs)) + "</span></b><small>" + esc(L.puffWord(profile.dependency, puffs)) + " не сделано</small></div>" : "") +
-        (profile.mlPerWeek > 0
-          ? '<div class="stat"><b><span data-live="ml">' + esc(L.formatCount(L.mlAvoided(profile, quitAt, now))) + "</span></b><small>мл не ушло</small></div>"
-          : "") +
-        "</div>";
-    }
-    html += levelCard();
-    var checkStreak = L.checkinStreak(state, now);
-    var noteStreak = L.journalStreak(state, now);
-    html += "<p>Серия отметок: <b>" + checkStreak + "</b> " + esc(L.plural(checkStreak, "день", "дня", "дней")) +
-      ". Серия дневника: <b>" + noteStreak + "</b> " + esc(L.plural(noteStreak, "день", "дня", "дней")) + ".</p>";
-    if ((state.relapses || []).length) {
-      html += "<p class=\"hint\">Срывов отмечено: " + state.relapses.length + ". Значки и опыт на месте. Таймер считает текущую свободу.</p>";
-    }
-    html += "<h2>Значки</h2><ul class=\"badge-grid\" id=\"badge-grid\">" + badgesHtml() + "</ul>";
-    if (quitAt) {
-      html += "<h2>Ориентиры самочувствия</h2><p class=\"hint\">" + esc(C.milestonesNote) + "</p><ol class=\"miles\">";
-      var nextMarked = false;
-      C.milestones.forEach(function (item) {
-        var reached = ms >= item.hours * 3600000;
-        var cls = reached ? "reached" : (!nextMarked ? "next" : "");
-        if (!reached && !nextMarked) nextMarked = true;
-        html += '<li class="' + cls + '"><strong>' + esc(item.title) + "</strong><p>" + esc(item.text) + "</p></li>";
-      });
-      html += "</ol>";
-      html += '<a class="btn quiet" href="#/relapse">Был срыв</a>';
-    } else {
-      html += '<p class="hint">Ориентиры самочувствия появятся после ритуала. До него тело ещё на привычной дозе.</p>';
-    }
-    return html;
-  }
-
-  function freshSos() {
-    var first = (state.profile.triggers && state.profile.triggers[0]) || "other";
-    return {
-      mode: "breath",
-      endsAt: Date.now() + 60000,
-      breathDone: false,
-      card: 0,
-      trigger: first,
-      craving: 6,
-      note: ""
-    };
-  }
-
-  function ensureSos() {
-    if (!sos) sos = freshSos();
-    if (sos.mode === "breath" && sos.endsAt <= Date.now()) {
-      sos.mode = "cards";
-      sos.breathDone = true;
-    }
-    return sos;
-  }
-
-  function sosHtml() {
-    var session = ensureSos();
-    var html = "<h1>Волна тяги</h1>";
-    if (session.mode === "breath") {
-      html += '<div class="orb-wrap"><div class="orb in" id="orb"><span id="sos-left">60</span></div><p id="breath-label">Вдох</p></div>' +
-        "<p>Минута. Вдох на четыре, пауза на четыре, выдох на шесть. Волна — ощущение, не приказ.</p>" +
-        '<button type="button" class="btn quiet" data-action="sos-skip">Слова сразу</button>';
-    } else if (session.mode === "cards") {
-      var card = C.sosCards[session.card] || C.sosCards[0];
-      html += '<article class="card sos-card"><p>' + esc(card) + "</p></article>";
-      html += '<div class="dots">' + C.sosCards.map(function (_, index) {
-        return '<span class="' + (index === session.card ? "on" : "") + '"></span>';
-      }).join("") + "</div>";
-      html += '<div class="row-2"><button type="button" class="btn secondary" data-action="sos-prev">Назад</button>' +
-        '<button type="button" class="btn secondary" data-action="sos-next">Дальше</button></div>' +
-        '<button type="button" class="btn" data-action="sos-log">Записать волну</button>';
-    } else if (session.mode === "log") {
-      var triggers = state.profile.triggers.map(function (id) {
-        return { id: id, label: L.triggerLabel(id) };
-      }).concat([{ id: "other", label: "Другое" }]);
-      html += "<p>Где накрыло и насколько громко. Это данные, не отчёт об ошибке.</p>" +
-        '<p class="label">Место</p>' + chips(triggers, [session.trigger], "sos-trigger") +
-        '<div class="range-row"><input data-field="sos-craving" type="range" min="0" max="10" step="1" value="' + esc(String(session.craving)) + '">' +
-        '<b class="craving-val" id="craving-val">' + esc(String(session.craving)) + "</b></div>" +
-        '<p class="hint">Тяга от 0 до 10</p>' +
-        '<label class="field"><span>Что за мысль пришла — по желанию</span><textarea data-field="sos-note" maxlength="2000">' + esc(session.note) + "</textarea></label>" +
-        '<button type="button" class="btn" data-action="save-sos">Сохранить и отпустить</button>';
-    } else {
-      html += '<article class="card"><h2>Ты не покормил ловушку</h2><p>Маленький монстр стал слабее. Волна записана.</p></article>' +
-        '<a class="btn" href="#/today">На сегодня</a>';
-    }
-    return html;
-  }
-
-  function openCheckin(slot) {
-    var today = todayIso();
-    var existing = (state.checkins || []).filter(function (item) { return item.date === today && item.slot === slot; })[0];
-    if (!checkDraft || checkDraft.slot !== slot) {
-      checkDraft = {
-        slot: slot,
-        mood: existing ? existing.mood : 3,
-        craving: existing ? existing.craving : 5,
-        notes: existing && existing.notes ? existing.notes : ""
-      };
-    }
-  }
-
-  function checkinHtml(slot) {
-    if (slot !== "morning" && slot !== "evening") slot = "morning";
-    openCheckin(slot);
-    var title = slot === "morning" ? "Утро" : "Вечер";
-    var html = '<a class="back" href="#/today">На сегодня</a><p class="kicker">' + title + '</p><h1>Как ты сейчас</h1><p class="label">Настроение</p><div class="chips">';
-    MOODS.forEach(function (mood) {
-      var on = checkDraft.mood === mood.v;
-      html += '<button type="button" class="chip' + (on ? " on" : "") + '" data-action="set-mood" data-mood="' + mood.v + '">' + esc(mood.label) + "</button>";
-    });
-    html += '</div><p class="label">Тяга</p><div class="range-row"><input data-field="check-craving" type="range" min="0" max="10" step="1" value="' + checkDraft.craving + '">' +
-      '<b class="craving-val" id="craving-val">' + checkDraft.craving + "</b></div>" +
-      '<form data-form="checkin"><label class="field"><span>Заметка</span><textarea data-field="check-notes" maxlength="2000">' + esc(checkDraft.notes) + "</textarea></label>" +
-      '<button type="submit" class="btn">Сохранить</button></form>';
-    return html;
-  }
-
-  function saveCheckin() {
-    var today = todayIso();
-    var slot = checkDraft.slot;
-    var index = state.checkins.findIndex(function (item) { return item.date === today && item.slot === slot; });
-    var entry = {
-      date: today,
-      slot: slot,
-      mood: checkDraft.mood,
-      craving: Number(checkDraft.craving) || 0,
-      notes: String(checkDraft.notes || "").slice(0, 2000),
-      at: new Date().toISOString()
-    };
-    if (index >= 0) state.checkins[index] = entry;
-    else {
-      state.checkins.push(entry);
-      grant("checkin:" + today + ":" + slot, 5);
-    }
-    if (entry.notes.trim().length >= 8) upsertJournal("checkin-" + slot + "-" + today, entry.notes);
-    checkDraft = null;
-    persist();
-    flash(slot === "morning" ? "Утро записано." : "Вечер записан.");
-    go("/today");
-  }
-
-  function relapseHtml() {
-    var html = '<a class="back" href="#/progress">К прогрессу</a><h1>' + esc(C.relapse.title) + "</h1>";
-    if (!(state.ritual && state.ritual.quitAt)) {
-      return html + "<p>Во время подготовки затяжка — не срыв. Ты ещё смотришь на ловушку и вейпишь как обычно. Кнопка нужна после ритуала.</p>";
-    }
-    C.relapse.paragraphs.forEach(function (p) { html += "<p>" + esc(p) + "</p>"; });
-    html += '<form data-form="relapse"><label class="field"><span>Какая мысль открыла дверцу</span><textarea data-field="relapse-note" maxlength="2000">' + esc(relapseForm.note) + "</textarea></label>" +
-      '<label class="check"><input type="checkbox" data-field="relapse-ok"' + (relapseForm.ok ? " checked" : "") + "><span>Таймер чистого времени начнётся заново. Опыт и значки останутся.</span></label>" +
-      '<p class="form-error" role="alert">' + esc(formError) + "</p>" +
-      '<button type="submit" class="btn">Обнулить таймер и идти дальше</button></form>';
-    return html;
-  }
-
-  function remindersHtml() {
-    var reminders = state.settings.reminders;
-    var html = '<a class="back" href="#/more">Назад</a><h1>Напоминания</h1>' +
-      "<p>Сайт на iPhone не умеет сам звонить будильником без сервера push. Сервера здесь нет. Поставь время и скачай календарь: iPhone будет будить через «Календарь».</p>" +
-      "<p>Если браузер умеет обычные уведомления, при открытии приложения в эти минуты появится сообщение. Пока иконка закрыта, разбудит только календарь.</p>" +
-      '<form data-form="reminders">' +
-      field("Утро: урок или отметка", '<input data-field="rem-morning" type="time" value="' + esc(reminders.morning) + '">') +
-      field("Вечер: отметка", '<input data-field="rem-evening" type="time" value="' + esc(reminders.evening) + '">');
-    html += "<h2>Частые места</h2><p class=\"hint\">Пустое время не попадёт в календарь.</p>";
-    (reminders.triggers || []).forEach(function (item) {
-      html += field(L.triggerLabel(item.id), '<input data-field="rem-trigger" data-id="' + esc(item.id) + '" type="time" value="' + esc(item.time || "") + '">');
-    });
-    if (!(reminders.triggers || []).length) html += "<p>Триггеры не выбраны. Их можно добавить в профиле.</p>";
-    html += '<button type="button" class="btn" data-action="download-ics">Скачать календарь .ics</button>';
-    html += "</form>";
-    var notifyState = "В этом браузере уведомлений нет.";
-    if (typeof Notification !== "undefined") {
-      if (Notification.permission === "granted") notifyState = "Уведомления браузера разрешены. Они придут, если открыть приложение около выбранного времени.";
-      else if (Notification.permission === "denied") notifyState = "Браузер запретил уведомления. Календарь всё равно работает.";
-      else notifyState = "Можно разрешить уведомление, когда приложение открыто. Это не замена календарю.";
-      html += '<button type="button" class="btn secondary" data-action="ask-notify">Разрешить уведомления браузера</button>';
-    }
-    html += '<p class="hint">' + esc(notifyState) + "</p>";
-    html += "<p class=\"hint\">Если меняешь время, удали старые события «Свободен» в календаре и добавь файл заново — иначе останутся прежние будильники.</p>";
-    return html;
-  }
-
-  function editForm() {
-    if (profileForm) return profileForm;
-    var profile = state.profile;
-    profileForm = {
-      name: profile.name,
-      age: String(profile.age),
-      gender: profile.gender,
-      years: String(profile.years),
-      dependency: profile.dependency,
-      puffsPerDay: String(profile.puffsPerDay),
-      podsPerWeek: String(profile.podsPerWeek),
-      mlPerWeek: profile.mlPerWeek ? String(profile.mlPerWeek) : "",
-      costPerUnit: String(profile.costPerUnit),
-      currency: profile.currency,
-      triggers: profile.triggers.slice(),
-      attempts: String(profile.attempts),
-      attemptsNote: profile.attemptsNote || "",
-      reason: profile.reason
-    };
-    return profileForm;
-  }
-
-  function profileHtml() {
-    var draft = editForm();
-    var copy = L.usageCopy(draft.dependency);
-    return '<a class="back" href="#/more">Назад</a><h1>Профиль</h1><form data-form="profile">' +
-      field("Имя", textInput("p-name", draft.name, { cap: "words", max: 40 })) +
-      field("Возраст", textInput("p-age", draft.age, { mode: "numeric", max: 3 })) +
-      '<p class="label">Пол</p>' + chips(L.GENDERS, draft.gender ? [draft.gender] : [], "set-gender-edit") +
-      field("Лет с никотином", textInput("p-years", draft.years, { mode: "decimal", max: 6 })) +
-      '<p class="label">Тип</p>' + chips(L.DEPS, [draft.dependency], "set-dep-edit") +
-      field(copy.puffs, textInput("p-puffs", draft.puffsPerDay, { mode: "decimal", max: 6 })) +
-      field(copy.pods, textInput("p-pods", draft.podsPerWeek, { mode: "decimal", max: 6 })) +
-      (copy.hideMl ? "" : field(copy.ml, textInput("p-ml", draft.mlPerWeek, { mode: "decimal", max: 6 }))) +
-      field(copy.cost, textInput("p-cost", draft.costPerUnit, { mode: "decimal", max: 10 })) +
-      '<p class="label">Валюта</p>' + chips(Object.keys(L.CURRENCIES).map(function (id) { return { id: id, label: L.CURRENCIES[id].label }; }), [draft.currency], "set-currency-edit") +
-      '<p class="label">Триггеры</p>' + chips(L.TRIGGERS, draft.triggers, "toggle-trigger-edit") +
-      field("Попыток раньше", textInput("p-attempts", draft.attempts, { mode: "numeric", max: 4 })) +
-      field("Как проходили попытки", '<textarea data-field="p-attemptsNote" maxlength="1000">' + esc(draft.attemptsNote) + "</textarea>") +
-      field("Причина", '<textarea data-field="p-reason" maxlength="1000">' + esc(draft.reason) + "</textarea>") +
-      '<p class="form-error" role="alert">' + esc(formError) + "</p>" +
-      '<button type="submit" class="btn">Сохранить</button></form>';
-  }
-
-  function moreHtml() {
-    var early = state.settings.earlyUnlock;
-    var html = "<h1>Ещё</h1>" +
-      '<a class="btn secondary" href="#/reminders">Напоминания и календарь</a>' +
-      '<a class="btn secondary" href="#/profile">Профиль и цифры</a>' +
-      '<a class="btn secondary" href="#/about">Об приложении и установка</a>' +
-      '<button type="button" class="btn secondary" data-action="toggle-early" aria-pressed="' + (early ? "true" : "false") + '">' +
-      (early ? "Уроки открыты раньше — выключить" : "Открыть все уроки раньше") + "</button>" +
-      '<p class="hint">На обычном пути урок открывается раз в день. Раннее открытие нужно, чтобы проверить приложение.</p>' +
-      '<button type="button" class="btn secondary" data-action="export">Скачать данные JSON</button>' +
-      '<button type="button" class="btn secondary" data-action="pick-import">Загрузить JSON</button>' +
-      '<input id="import-file" type="file" accept="application/json,.json" hidden>' +
-      "<p class=\"hint\">Файл личный: имя, причина, заметки. Храни его у себя. На новом телефоне открой приложение и загрузи этот JSON — память браузера сама не переезжает.</p>";
-    if (!resetArmed) {
-      html += '<button type="button" class="btn quiet" data-action="reset-ask">Стереть все данные</button>';
-    } else {
-      html += '<article class="card"><p>Чтобы стереть всё на этом телефоне, введи слово СБРОС. Это не лечится экспортом задним числом, если ты его не скачал.</p>' +
-        field("Подтверждение", textInput("reset-text", resetText, { max: 20 })) +
-        '<p class="form-error" role="alert">' + esc(formError) + "</p>" +
-        '<button type="button" class="btn" data-action="reset-confirm">Стереть</button>' +
-        '<button type="button" class="btn secondary" data-action="reset-cancel">Отмена</button></article>';
-    }
-    return html;
-  }
-
-  function aboutHtml() {
-    return '<a class="back" href="#/more">Назад</a><h1>Об приложении</h1>' +
-      C.disclaimer.paragraphs.map(function (p) { return "<p>" + esc(p) + "</p>"; }).join("") +
-      "<h2>На экран «Домой»</h2><ol>" +
-      "<li>Открой эту страницу в Safari, не во встроенном браузере другой программы.</li>" +
-      "<li>Нажми «Поделиться» — квадрат со стрелкой вверх.</li>" +
-      '<li>Выбери «На экран "Домой"».</li>' +
-      "<li>Имя оставь «Свободен» и нажми «Добавить».</li>" +
-      "<li>Дальше открывай с иконки. После первого открытия оболочка живёт и без сети.</li>" +
-      "</ol>" +
-      "<p>Нужен адрес с https. Ссылка с обычного http по домашнему интернету откроется, но iPhone не даст ей работать как установленному приложению офлайн.</p>" +
-      "<h2>Что считается</h2>" +
-      "<p>Уровни растут от уроков, ритуала, отметок, практики дня и записанных волн SOS. Значки срока — от текущего таймера. После срыва значок, который уже получен, остаётся, таймер начинается заново.</p>";
-  }
-
-  function viewHtml(route) {
-    if (route.name === "journey") return journeyHtml();
-    if (route.name === "lesson") return lessonHtml(Number(route.rest[0]));
-    if (route.name === "ritual") return ritualHtml();
-    if (route.name === "progress") return progressHtml();
-    if (route.name === "sos") return sosHtml();
-    if (route.name === "checkin") return checkinHtml(route.rest[0] || "morning");
-    if (route.name === "relapse") return relapseHtml();
-    if (route.name === "reminders") return remindersHtml();
-    if (route.name === "profile") return profileHtml();
-    if (route.name === "more") return moreHtml();
-    if (route.name === "about") return aboutHtml();
-    return todayHtml();
-  }
-
-  function paint(inner, route) {
-    var old = document.querySelector(".view");
-    var prev = old && preserveScroll ? old.scrollTop : 0;
-    app.innerHTML = frame(inner, route);
-    app.dataset.booted = "1";
-    var view = document.querySelector(".view");
-    if (view) view.scrollTop = preserveScroll ? prev : 0;
-    preserveScroll = false;
-  }
-
-  function render() {
-    if (!state.disclaimerAcceptedAt) {
-      state.disclaimerAcceptedAt = new Date().toISOString();
-      persist();
-    }
-    if (!state.profile) {
-      paint(onboardHtml(), null);
-      return;
-    }
-    var route = parseRoute();
-    var key = route.name + "/" + route.rest.join("/");
-    if (key !== lastRoute) {
-      formError = "";
-      lastRoute = key;
-      if (route.name !== "checkin") checkDraft = null;
-      if (route.name !== "profile") {
-        /* keep profile form while editing */
-      }
-    }
-    if (route.name !== "sos" && sos && sos.mode === "done") sos = null;
-    paint(viewHtml(route), route);
-    tickClocks();
+    return '<div class="screen flow" data-ob-step="' + s + '">' + obTop(s) + body + '<div class="grow"></div>' +
+      '<div class="err" id="ob-err" role="alert">' + esc(ui.err) + "</div>" +
+      '<div class="btns"><button class="btn" data-action="ob-next">' + esc(btn) + "</button></div></div>";
   }
 
   function onboardNext() {
-    var draft = ensureDraft();
-    var error = validateStep(draft, draft.step);
-    if (error) { formError = error; render(); return; }
-    formError = "";
-    if (draft.step >= 9) {
-      var profile = profileFromDraft(draft);
-      state.profile = profile;
-      state.prep.startedOn = state.prep.startedOn || todayIso();
-      syncTriggerReminders(profile.triggers);
-      state.draft = null;
-      persist();
-      flash("Подготовка началась. Сегодня можно вейпить как обычно.");
-      go("/today");
-      return;
-    }
-    draft.step += 1;
+    var d = ensureDraft();
+    var err = stepError(d, d.step);
+    if (err) { showErr(err); buzz(40); return; }
+    ui.err = "";
+    if (d.step < 5) { d.step++; Store.save(state); ui.dir = "fwd"; ui.lastKey = ""; render(); return; }
+    state.profile = draftProfile(d);
+    state.draft = null;
+    if (!state.prep.startedOn) state.prep.startedOn = todayIso();
     persist();
-    render();
+    ui.lastKey = ""; ui.dir = "fwd";
+    if (location.hash !== "#/today") location.hash = "#/today"; else render();
+    setTimeout(function () { toast("Путь начат! 🌱"); }, 400);
+  }
+  function showErr(msg) {
+    ui.err = msg;
+    var el = document.getElementById("ob-err") || document.querySelector(".err");
+    if (el) { el.textContent = ""; void el.offsetWidth; el.textContent = msg; }
   }
 
-  function saveProfile() {
-    var draft = editForm();
-    var error = validateStep({
-      name: draft.name,
-      age: draft.age,
-      gender: draft.gender,
-      years: draft.years,
-      dependency: draft.dependency,
-      puffsPerDay: draft.puffsPerDay,
-      podsPerWeek: draft.podsPerWeek,
-      mlPerWeek: draft.mlPerWeek,
-      costPerUnit: draft.costPerUnit,
-      currency: draft.currency,
-      triggers: draft.triggers,
-      attempts: draft.attempts,
-      attemptsNote: draft.attemptsNote,
-      reason: draft.reason
-    }, 1) || validateStep(draft, 2) || validateStep(draft, 3) || validateStep(draft, 4) || validateStep(draft, 5) || validateStep(draft, 6) || validateStep(draft, 7) || validateStep(draft, 8);
-    if (error) { formError = error; render(); return; }
-    state.profile = profileFromDraft(draft);
-    syncTriggerReminders(state.profile.triggers);
-    profileForm = null;
-    persist();
-    flash("Профиль обновлён. Путь и таймер не сброшены.");
-    go("/more");
+  /* ---------------- shell ---------------- */
+  function tabbar(name) {
+    function tab(id, label) {
+      return '<a class="tab' + (name === id ? " on" : "") + '" href="#/' + id + '">' + ICONS[id] + "<span>" + label + "</span></a>";
+    }
+    return '<nav class="tabbar" aria-label="Разделы"><div class="tabbar-inner">' + tab("today", "Сегодня") + tab("path", "Путь") +
+      '<div class="sos-tab"><a class="sos-btn" href="#/sos" aria-label="SOS: накрыло">SOS</a></div>' +
+      tab("progress", "Прогресс") + tab("more", "Ещё") + "</div></nav>";
+  }
+  function installLine() {
+    if (isStandalone()) return "";
+    return '<p class="install-line rise">Добавь на экран «Домой» — так удобнее · <a href="#/about">Как?</a></p>';
+  }
+  function reasonCard() {
+    var reason = state.profile && state.profile.reason;
+    if (!reason) return "";
+    return '<div class="card reason-card rise"><div class="ricon heartbeat">' + ICONS.heart + '</div><div><div class="rl">Моя причина</div><div class="rv">' + esc(reason) + "</div></div></div>";
+  }
+  function noteCard() {
+    var rec = state.dailyTasks[todayIso()];
+    var note = rec && rec.note;
+    return '<button class="card reason-card note-btn rise press" data-action="note-open"><div class="ricon">✏️</div><div style="min-width:0"><div class="rl">Заметка на сегодня</div><div class="rv" style="font-size:16px;font-weight:700;' + (note ? "" : "color:#B3ABC6") + '">' +
+      esc(note ? (note.length > 60 ? note.slice(0, 60) + "…" : note) : "Записать мысль") + "</div></div></button>";
+  }
+  function hello(sub, right) {
+    return '<div class="hello rise"><div><h1 class="h1">Привет, ' + esc(state.profile.name) + ' 👋</h1><div class="sub" style="margin-top:2px">' + sub + "</div></div>" + (right || "") + "</div>";
   }
 
-  function completeLesson(id) {
-    if (!L.lessonAvailable(state, id, todayIso())) return;
-    var rec = lessonRecord(id);
-    if (rec.completedAt) return;
-    if (String(rec.journal || "").trim().length < 8) {
-      formError = "Запиши хотя бы пару слов — это и есть практика урока.";
-      render();
-      return;
-    }
-    if (!rec.solved.every(Boolean)) {
-      formError = "Ответь на три вопроса. Ошибаться можно: после подсказки выбери подходящий ответ.";
-      render();
-      return;
-    }
-    rec.completedAt = new Date().toISOString();
-    upsertJournal("lesson-" + id, rec.journal);
-    grant("lesson:" + id, 60);
-    if ((rec.wrong || 0) === 0) grant("lesson-perfect:" + id, 20);
-    formError = "";
-    persist();
-    if (id === 7) {
-      flash("Седьмой урок готов. Можно переходить к ритуалу, когда внутри спокойно.");
-      go("/ritual");
+  /* ---------------- today: before ritual ---------------- */
+  function todayPrep() {
+    var day = prepDay();
+    var done = doneCount();
+    var next = nextLessonId();
+    var phrase = done === 7 ? C.readyPhrase : C.prepPhrases[Math.min(6, day - 1)];
+    var main;
+    if (!next) {
+      main = '<div class="card lesson-card rise"><span class="kicker">Финал</span><h2 class="ltitle">Ритуал свободы</h2><div class="meta">5 шагов · 3 минуты</div>' +
+        '<a class="btn party" href="#/ritual">' + esc(g("Я готов", "Я готова")) + "</a></div>";
+    } else if (lessonAvail(next)) {
+      var les = lessonById(next);
+      main = '<div class="card lesson-card rise"><span class="kicker">Урок ' + next + '</span><h2 class="ltitle">' + t(les.title) + "</h2>" +
+        '<div class="meta">3 минуты' + (canSpeak ? " · можно слушать 🎧" : "") + "</div>" +
+        '<a class="btn" href="#/lesson/' + next + '">' + ICONS.play + "Начать</a>" + dotsHtml(7, next - 1) + "</div>";
     } else {
-      flash("Урок отмечен. До ритуала вейпи как обычно.");
-      go("/today");
+      var when = relDays(L.lessonUnlockDate(state.prep.startedOn, next));
+      main = '<div class="card locked-card rise"><div class="lk">' + (done ? "✅" : "🔒") + '</div><div><div class="h3">' + (done ? "Урок " + done + " пройден" : "Урок " + next) + '</div><div class="meta">Урок ' + next + " — " + esc(when.toLowerCase()) + "</div></div></div>";
     }
+    return '<div class="screen">' +
+      hello("День " + day + " из 7", ring(64, 7, day / 7, "<b>" + day + "</b>/7", "ring-sm")) +
+      '<div class="rise">' + bubbleRow(phrase, done === 7 ? "joy" : "happy", 140) + "</div>" +
+      main + reasonCard() + noteCard() + installLine() + "</div>" + tabbar("today");
   }
 
-  function confirmRitual() {
-    if (!lessonDone(7)) return;
-    if (state.ritual.quitAt) return;
-    if (!ritualForm.c1 || !ritualForm.c2 || !ritualForm.c3) {
-      formError = "Отметь все три согласия. Это и есть решение.";
-      render();
-      return;
+  /* ---------------- today: after ritual ---------------- */
+  function timerParts() {
+    var el = elapsed();
+    var sp = L.splitDuration(el);
+    var nm = L.nextMilestone(el);
+    var left = "";
+    if (nm) {
+      var ms = nm.item.hours * L.HOUR - el;
+      var d = Math.floor(ms / L.DAY);
+      var h = Math.floor((ms % L.DAY) / L.HOUR);
+      var m = Math.floor((ms % L.HOUR) / 60000);
+      var rest = d >= 1 ? d + " " + plural(d, "день", "дня", "дней") + (d < 3 && h ? " " + h + " ч" : "") : (h >= 1 ? h + " ч " + m + " мин" : Math.max(1, m) + " мин");
+      left = "До " + (nm.item.short === "неделя" ? "недели" : nm.item.short === "месяц" ? "месяца" : nm.item.short === "полгода" ? "полугода" : nm.item.short === "год" ? "года" : nm.item.short) + " осталось " + rest;
+    } else {
+      left = "Больше года свободы 🎉";
     }
-    var when = ritualForm.when ? new Date(ritualForm.when) : new Date();
-    if (!isFinite(when.getTime())) {
-      formError = "Поставь время последней затяжки.";
-      render();
-      return;
-    }
-    if (when.getTime() > Date.now() + 60000) {
-      formError = "Время не может быть в будущем.";
-      render();
-      return;
-    }
-    state.ritual.quitAt = when.toISOString();
-    state.ritual.disposed = null;
-    grant("ritual", 150);
-    formError = "";
+    return { el: el, sp: sp, ratio: nm ? nm.ratio : 1, left: left };
+  }
+  function statsHtml(cls) {
+    var p = state.profile;
+    var q = state.ritual.quitAt;
+    var now = Date.now();
+    var saved = L.moneySaved(p, q, now);
+    var units = L.unitsAvoided(p, q, now);
+    var ml = L.mlAvoided(p, q, now);
+    var days = Math.floor(elapsed() / L.DAY);
+    var cells = [
+      p.priceUnknown ? ['<a href="#/profile" style="color:inherit;text-decoration:none">—</a>', "цена не указана", "💸"] : [money(saved, p.currency), "сэкономлено", "💸"],
+      [L.formatCount(units, 1), L.unitWord(p.vapeType, units) + " не куплено", L.vapeType(p.vapeType).icon],
+      p.mlPerUnit > 0 ? [L.formatCount(ml, 0), "мл не вдохнуто", "🫁"] : [String(days), plural(days, "день", "дня", "дней") + " свободы", "🗓️"]
+    ];
+    return '<div class="stats ' + (cls || "") + ' rise" data-stats>' + cells.map(function (c) {
+      return '<div class="stat"><div class="se">' + c[2] + '</div><div class="sv">' + c[0] + '</div><div class="sl">' + esc(c[1]) + "</div></div>";
+    }).join("") + "</div>";
+  }
+  function todayFree() {
+    var tp = timerParts();
+    var dayIdx = Math.floor(tp.el / L.DAY);
+    var phrase = C.freePhrases[dayIdx % C.freePhrases.length];
+    var today = todayIso();
+    var mood = (state.checkins || []).filter(function (c) { return c.date === today && c.slot === "day"; })[0];
+    var moods = ["😣", "😕", "😐", "🙂", "😄"];
+    var disposal = state.ritual.disposed === "soon"
+      ? '<div class="card todo-card rise"><div style="font-size:30px">🗑️</div><div class="grow"><div class="h3">Убери вейп и запасы</div><div class="row" style="margin-top:8px;gap:8px"><button class="btn sm" data-action="disposed">' + esc(g("Убрал", "Убрала")) + ' ✅</button><button class="btn sm ghost" data-action="dispose-ics">📅</button></div></div></div>'
+      : "";
+    return '<div class="screen">' +
+      hello('<span class="free-pill">Ты ' + esc(g("свободен", "свободна")) + "</span>") +
+      '<div class="card timer-card rise">' +
+      ring(224, 16, tp.ratio, '<div class="big" data-clock="days">' + tp.sp.days + '</div><div class="unit" data-clock="dunit">' + plural(tp.sp.days, "день", "дня", "дней") + '</div><div class="hms" data-clock="hms">' + L.formatHms(tp.el) + "</div>", "ring-timer") +
+      '<div class="next" data-clock="left">' + esc(tp.left) + "</div></div>" +
+      statsHtml() +
+      '<div class="rise">' + bubbleRow(phrase, "happy", 120) + "</div>" +
+      disposal +
+      '<div class="card rise"><div class="h3">Как ты сегодня?</div><div class="moods' + (mood ? " picked" : "") + '" style="margin-top:12px">' +
+      moods.map(function (m, i) { return '<button class="mood' + (mood && mood.mood === i + 1 ? " on" : "") + '" data-action="mood" data-value="' + (i + 1) + '" aria-label="Настроение ' + (i + 1) + ' из 5">' + m + "</button>"; }).join("") +
+      "</div></div>" +
+      reasonCard() + noteCard() + installLine() + "</div>" + tabbar("today");
+  }
+  function checkMilestones() {
+    if (!freeMode() || ui.modal) return;
+    var reached = L.reachedMilestones(elapsed());
+    var fresh = reached.filter(function (m) { return state.celebrated.indexOf(m.id) === -1; });
+    if (!fresh.length) return;
+    reached.forEach(function (m) { if (state.celebrated.indexOf(m.id) === -1) state.celebrated.push(m.id); });
+    var top = fresh[fresh.length - 1];
     persist();
-    render();
+    ui.modal = { type: "milestone", id: top.id };
+    renderModal();
+    celebrate();
   }
 
-  function confirmRelapse() {
-    if (!(state.ritual && state.ritual.quitAt)) return;
-    if (!relapseForm.ok) {
-      formError = "Отметь согласие: таймер начнётся заново, опыт останется.";
-      render();
-      return;
+  /* ---------------- path ---------------- */
+  function pathHtml() {
+    var nodes = [];
+    var firstNow = null;
+    for (var i = 1; i <= 7; i++) {
+      var les = lessonById(i);
+      var st, label;
+      if (lessonDone(i)) { st = "done"; label = "Пройден"; }
+      else if (lessonAvail(i)) { st = firstNow ? "open" : "now"; label = firstNow ? "Доступен" : "Сейчас"; if (!firstNow) firstNow = i; }
+      else { st = "lock"; label = relDays(L.lessonUnlockDate(state.prep.startedOn || todayIso(), i)); }
+      nodes.push({ href: st === "lock" ? null : "#/lesson/" + i, st: st, dot: st === "done" ? "✓" : st === "lock" ? "🔒" : String(i), title: tpl(les.title), label: label, lock: st === "lock" ? label : "" });
     }
-    var previous = state.ritual.quitAt;
-    var note = relapseForm.note;
-    state.relapses.push({
-      at: new Date().toISOString(),
-      previousQuitAt: previous,
-      note: String(note || "").slice(0, 2000)
+    var rst = freeMode() ? "done" : doneCount() === 7 ? "now" : "lock";
+    nodes.push({ href: rst === "now" ? "#/ritual" : null, st: rst + " ritual", dot: "🕊️", title: "Ритуал", label: rst === "done" ? "Пройден" : rst === "now" ? "Сейчас" : "После 7 урока", lock: rst === "lock" ? "После 7 урока" : "" });
+    nodes.push({ href: null, st: "finish", dot: "🏁", title: g("Свободен", "Свободна"), label: freeMode() ? "Ты здесь!" : "Финиш", lock: "" });
+    var offs = [0, 50, 100, 130, 100, 50, 0, 50, 100];
+    var step = 88;
+    var pts = nodes.map(function (_, k) { return [offs[k % offs.length] + 33, k * step + 33]; });
+    var d = "M" + pts[0][0] + " " + pts[0][1];
+    for (var k = 1; k < pts.length; k++) {
+      var y0 = pts[k - 1][1], y1 = pts[k][1];
+      d += " C" + pts[k - 1][0] + " " + (y0 + step / 2) + " " + pts[k][0] + " " + (y1 - step / 2) + " " + pts[k][0] + " " + y1;
+    }
+    var doneUpTo = 0;
+    nodes.forEach(function (n, k) { if (/done/.test(n.st)) doneUpTo = k; });
+    var html = '<div class="screen"><h1 class="h1 rise">Путь</h1><p class="sub rise">Один урок в день. Пропустил — не страшно</p>' +
+      '<div class="map rise" style="height:' + (nodes.length * step) + 'px">' +
+      '<svg class="road" viewBox="0 0 350 ' + nodes.length * step + '" preserveAspectRatio="xMinYMin meet"><path d="' + d + '" fill="none" stroke="#E4DBF5" stroke-width="8" stroke-linecap="round" stroke-dasharray="2 16"/></svg>';
+    nodes.forEach(function (n, k) {
+      var tag = n.href ? "a" : "button";
+      var attrs = n.href ? ' href="' + n.href + '"' : (n.lock ? ' type="button" data-action="locked" data-value="' + esc(n.lock) + '"' : ' type="button"');
+      html += "<" + tag + ' class="node ' + n.st + '"' + attrs + ' style="position:absolute;left:' + offs[k % offs.length] + "px;top:" + k * step + 'px;right:0;margin:0;background:none;text-align:left">' +
+        '<span class="dot">' + n.dot + '</span><span class="info"><b>' + esc(n.title) + "</b><span>" + esc(n.label) + "</span></span></" + tag + ">";
     });
-    state.ritual.quitAt = new Date().toISOString();
-    if (String(note || "").trim().length >= 8) upsertJournal("relapse-" + Date.now(), note);
-    relapseForm = { note: "", ok: false };
-    persist();
-    flash("Таймер начат заново. Ты не обнулился как человек.");
-    go("/today");
+    html += "</div></div>" + tabbar("path");
+    return html;
   }
 
+  /* ---------------- lesson ---------------- */
+  function lessonSlides(les) {
+    var s = les.cards.map(function (c) { return { e: c.e, t: tpl(c.t), task: false }; });
+    s.push({ e: "✍️", t: tpl(les.task), task: true });
+    return s;
+  }
+  function ensureLessonUi(id) {
+    if (!ui.lesson || ui.lesson.id !== id) {
+      ui.lesson = { id: id, phase: "cards", idx: 0, q: 0, orders: [shuffle([0, 1, 2]), shuffle([0, 1, 2]), shuffle([0, 1, 2])], wrong: [], answered: false, xpNow: false };
+    }
+    return ui.lesson;
+  }
+  function slideHtml(s, i, active) {
+    return '<div class="slide' + (active ? " active" : "") + '" data-slide="' + i + '"><div class="card' + (s.task ? " task" : "") + '">' +
+      (s.task ? '<span class="kicker" style="margin-bottom:14px">Задание</span>' : "") +
+      '<div class="emoji">' + s.e + '</div><p class="say">' + esc(s.t) + "</p></div></div>";
+  }
+  function lessonHtml(id) {
+    var les = lessonById(id);
+    if (!les) return null;
+    if (!lessonAvail(id) && !lessonDone(id)) return null;
+    var lu = ensureLessonUi(id);
+    var rec = lessonRecord(id);
+    var top = '<div class="topbar"><a class="icon-btn" href="#/today" data-action="leave-lesson" aria-label="Закрыть">' + ICONS.close + "</a>";
+    if (lu.phase === "cards") {
+      var slides = lessonSlides(les);
+      top += dotsHtml(slides.length, lu.idx, 'data-deck-dots') + listenBtn(ui.speaking) + "</div>";
+      if (!canSpeak) top = top.replace("</div>", '<span style="width:44px"></span></div>');
+      var last = lu.idx === slides.length - 1;
+      return '<div class="screen flow">' + top +
+        '<div class="rise" style="margin-top:14px"><span class="kicker">Урок ' + id + '</span><h1 class="h2" style="margin-top:8px">' + t(les.title) + "</h1></div>" +
+        '<div class="deck rise" data-deck="lesson"><div class="track" style="transform:translateX(' + (-lu.idx * 100) + '%)">' +
+        slides.map(function (s, i) { return slideHtml(s, i, i === lu.idx); }).join("") + "</div></div>" +
+        '<div class="deck-nav"><button class="icon-btn" data-action="deck-prev" aria-label="Назад"' + (lu.idx === 0 ? ' style="visibility:hidden"' : "") + ">" + ICONS.back + '</button>' +
+        '<button class="btn" data-action="deck-next" data-deck-next>' + (last ? (rec.completedAt ? "Готово" : "К вопросам") : "Дальше") + "</button></div></div>";
+    }
+    if (lu.phase === "quiz") {
+      var qi = lu.q;
+      var qq = les.quiz[qi];
+      var order = lu.orders[qi];
+      var solved = rec.solved[qi];
+      top += dotsHtml(3, qi) + '<span style="width:44px"></span></div>';
+      var react = solved ? bubbleRow(rand(C.reactions.right), "joy", 90) :
+        (lu.wrong.length ? bubbleRow(rand(C.reactions.wrong), "calm", 90) : "");
+      return '<div class="screen flow">' + top +
+        '<div class="qnum rise">Вопрос ' + (qi + 1) + " из 3</div>" +
+        '<h1 class="question rise">' + t(qq.q) + "</h1>" +
+        '<div class="options rise">' + order.map(function (oi, n) {
+          var cls = solved ? (oi === qq.correct ? "right" : "dim") : (lu.wrong.indexOf(oi) >= 0 ? "wrong" : "");
+          return '<button class="opt ' + cls + '" data-action="answer" data-value="' + oi + '"' + (solved ? " disabled" : "") + '><span class="mk">' +
+            (cls === "right" ? "✓" : cls === "wrong" ? "✕" : "ABC".charAt(n)) + "</span><span>" + t(qq.options[oi]) + "</span></button>";
+        }).join("") + "</div>" +
+        '<div class="react">' + react + "</div>" +
+        (solved ? '<p class="explain">' + t(qq.explain) + "</p>" : "") +
+        '<div class="grow"></div>' +
+        (solved ? '<div class="btns"><button class="btn" data-action="quiz-next">' + (qi < 2 ? "Дальше" : "Завершить") + "</button></div>" : "") + "</div>";
+    }
+    /* done */
+    var isLast = id === 7;
+    return '<div class="screen flow"><div class="celebrate">' + mascot("joy", 190, "bounce") +
+      '<h1 class="h1">Урок ' + id + " пройден!</h1>" +
+      (lu.xpNow ? '<div class="xp-pill">+50 XP</div>' : '<p class="sub">Повторение — тоже шаг</p>') +
+      '<div class="card" style="width:100%;text-align:left"><div class="card-title">Задание на сегодня</div><p class="h3">' + t(les.task) + "</p></div>" +
+      "</div>" +
+      '<div class="btns">' + (isLast && !freeMode() ? '<a class="btn party" href="#/ritual">К ритуалу</a><a class="link center" href="#/today">Позже</a>' : '<a class="btn" href="#/today">На главную</a>') + "</div></div>";
+  }
+  function deckSlidesCount() { var tr = document.querySelector(".deck .track"); return tr ? tr.children.length : 0; }
+  function setDeckIdx(i) {
+    var n = deckSlidesCount();
+    if (!n) return;
+    i = Math.max(0, Math.min(n - 1, i));
+    var kind = (document.querySelector(".deck") || {}).dataset ? document.querySelector(".deck").dataset.deck : "";
+    if (kind === "lesson") ui.lesson.idx = i;
+    if (kind === "sos") ui.sos.pIdx = i;
+    var tr = document.querySelector(".deck .track");
+    tr.classList.remove("drag");
+    tr.style.transform = "translateX(" + (-i * 100) + "%)";
+    Array.prototype.forEach.call(tr.children, function (s, k) { s.classList.toggle("active", k === i); });
+    var dots = document.querySelectorAll("[data-deck-dots] i");
+    Array.prototype.forEach.call(dots, function (d, k) { d.className = k === i ? "on" : k < i ? "done" : ""; });
+    var prev = document.querySelector('[data-action="deck-prev"]');
+    if (prev) prev.style.visibility = i === 0 ? "hidden" : "visible";
+    var nx = document.querySelector("[data-deck-next]");
+    if (nx && kind === "lesson") {
+      var rec = lessonRecord(ui.lesson.id);
+      nx.textContent = i === n - 1 ? (rec.completedAt ? "Готово" : "К вопросам") : "Дальше";
+    }
+    if (nx && kind === "sos") nx.textContent = i === n - 1 ? "Дальше" : "Ещё";
+    buzz(8);
+  }
+  function deckNext() {
+    var n = deckSlidesCount();
+    var kind = document.querySelector(".deck").dataset.deck;
+    var idx = kind === "lesson" ? ui.lesson.idx : ui.sos.pIdx;
+    if (idx < n - 1) { setDeckIdx(idx + 1); if (ui.speaking) speakCurrent(); return; }
+    stopSpeech();
+    if (kind === "lesson") {
+      var rec = lessonRecord(ui.lesson.id);
+      if (rec.completedAt && rec.solved.every(Boolean)) { ui.lesson.phase = "done"; ui.lesson.xpNow = false; }
+      else { ui.lesson.phase = "quiz"; ui.lesson.q = firstUnsolved(rec); ui.lesson.wrong = []; }
+      ui.lastKey = ""; ui.dir = "fwd"; render();
+    } else {
+      ui.sos.step = 4; ui.lastKey = ""; ui.dir = "fwd"; render();
+    }
+  }
+  function firstUnsolved(rec) { for (var k = 0; k < 3; k++) if (!rec.solved[k]) return k; return 0; }
+  function speakCurrent() {
+    var deck = document.querySelector(".deck");
+    if (!deck) { stopSpeech(); return; }
+    var kind = deck.dataset.deck;
+    var idx = kind === "lesson" ? ui.lesson.idx : ui.sos.pIdx;
+    var slide = deck.querySelectorAll(".slide")[idx];
+    if (!slide) { stopSpeech(); return; }
+    var text = (slide.querySelector(".say") || {}).textContent || "";
+    try { window.speechSynthesis.cancel(); } catch (e) {}
+    ui.speaking = true;
+    var my = ++ui.speakToken;
+    speak(text, function () {
+      if (!ui.speaking || my !== ui.speakToken) return;
+      var n = deckSlidesCount();
+      var cur = kind === "lesson" ? ui.lesson.idx : ui.sos.pIdx;
+      if (cur < n - 1) { setTimeout(function () { if (ui.speaking && my === ui.speakToken) { setDeckIdx(cur + 1); speakCurrent(); } }, 500); }
+      else { ui.speaking = false; updateListenBtn(); }
+    });
+    updateListenBtn();
+  }
+  ui.speakToken = 0;
+  function updateListenBtn() {
+    var b = document.querySelector('[data-action="listen"]');
+    if (!b) return;
+    b.classList.toggle("on", ui.speaking);
+    b.innerHTML = ui.speaking ? '<span class="eq"><i></i><i></i><i></i></span>Стоп' : "🎧 Слушать";
+  }
+  function answer(oi) {
+    var lu = ui.lesson;
+    var les = lessonById(lu.id);
+    var rec = lessonRecord(lu.id);
+    var qi = lu.q;
+    if (rec.solved[qi]) return;
+    rec.picked[qi] = oi;
+    if (oi === les.quiz[qi].correct) {
+      rec.solved[qi] = true;
+      var got = grant("quiz:" + lu.id + ":" + qi, lu.wrong.length ? 0 : 10);
+      persist();
+      buzz(25);
+      render();
+      if (got && !lu.wrong.length) toast("+10 XP", "xp");
+    } else {
+      rec.wrong = (rec.wrong || 0) + 1;
+      if (lu.wrong.indexOf(oi) === -1) lu.wrong.push(oi);
+      Store.save(state);
+      buzz([20, 40, 20]);
+      render();
+    }
+  }
+  function quizNext() {
+    var lu = ui.lesson;
+    var rec = lessonRecord(lu.id);
+    lu.wrong = [];
+    if (lu.q < 2 && !rec.solved.every(Boolean)) { lu.q = firstUnsolved(rec); ui.lastKey = ""; ui.dir = "fwd"; render(); return; }
+    if (!rec.solved.every(Boolean)) { lu.q = firstUnsolved(rec); ui.lastKey = ""; render(); return; }
+    completeLesson(lu.id);
+  }
+  function completeLesson(id) {
+    var rec = lessonRecord(id);
+    var lu = ui.lesson;
+    var first = !rec.completedAt;
+    if (first) rec.completedAt = new Date().toISOString();
+    lu.xpNow = first && grant("lesson:" + id, 50);
+    var fresh = persist();
+    lu.phase = "done";
+    ui.lastKey = ""; ui.dir = "fwd";
+    render();
+    if (first) {
+      celebrate(lu.xpNow ? "Урок " + id + " пройден! +50 XP" : "Урок " + id + " пройден!");
+      announceBadges(fresh, 2600);
+    }
+  }
+
+  /* ---------------- ritual ---------------- */
+  function localInputValue(date) {
+    var p = function (n) { return String(n).padStart(2, "0"); };
+    return date.getFullYear() + "-" + p(date.getMonth() + 1) + "-" + p(date.getDate()) + "T" + p(date.getHours()) + ":" + p(date.getMinutes());
+  }
+  function ritualHtml() {
+    if (!lessonDone(7) && !freeMode()) return null;
+    if (!ui.ritual) ui.ritual = { step: freeMode() ? 5 : 1, puffAt: null, editing: false };
+    var r = ui.ritual;
+    var close = '<div class="topbar" style="position:relative;z-index:2"><a class="icon-btn" href="#/today" aria-label="Закрыть">' + ICONS.close + "</a>" +
+      (r.step < 5 ? dotsHtml(4, r.step - 1) : "<span></span>") + '<span style="width:44px"></span></div>';
+    var body;
+    if (r.step === 1) {
+      body = mascot("happy", 190, "float") + '<h1 class="h1 rise">Ты ' + esc(g("готов", "готова")) + '</h1><p class="sub rise">Пять коротких шагов</p>' +
+        '<div class="btns" style="width:100%"><button class="btn rise" data-action="rit-next">Начать</button><a class="link muted" href="#/today">Не сейчас</a></div>';
+    } else if (r.step === 2) {
+      body = '<h1 class="h1 rise">Последняя затяжка</h1><p class="sub rise">Медленно. Почувствуй вкус.</p>' +
+        '<div class="breath small rise"><div class="halo"></div><div class="orb"></div></div>' +
+        '<div class="btns" style="width:100%"><button class="btn rise" data-action="rit-puff">' + esc(g("Сделал", "Сделала")) + "</button></div>";
+    } else if (r.step === 3) {
+      body = mascot("calm", 150, "float") + '<h1 class="h1 rise">Скажи вслух:</h1><div class="say-big rise">«Я ' + esc(g("свободен", "свободна")) + "»</div>" +
+        '<div class="btns" style="width:100%"><button class="btn rise" data-action="rit-next">' + esc(g("Сказал", "Сказала")) + "</button></div>";
+    } else if (r.step === 4) {
+      body = '<div style="font-size:84px" class="rise">🗑️</div><h1 class="h1 rise">Убери вейп и запасы</h1><p class="sub rise">Всё, что осталось. Сразу.</p>' +
+        '<div class="btns" style="width:100%"><button class="btn rise" data-action="rit-dispose" data-value="done">' + esc(g("Убрал", "Убрала")) + ' ✅</button>' +
+        '<button class="btn white rise" data-action="rit-dispose" data-value="soon">Уберу в течение часа</button></div>';
+    } else {
+      var q = new Date(state.ritual.quitAt);
+      var hh = String(q.getHours()).padStart(2, "0") + ":" + String(q.getMinutes()).padStart(2, "0");
+      body = mascot("joy", 170, "bounce") + '<h1 class="h1">Ты ' + esc(g("свободен", "свободна")) + " 🎉</h1>" +
+        '<div class="timer-big" data-clock="ritual">' + L.formatHms(elapsed()) + "</div>" +
+        (r.xpNow ? '<div class="xp-pill">+100 XP</div>' : "") +
+        '<div class="badge-pop"><span class="bi">🕊️</span>Значок «Первый день»</div>' +
+        (r.editing
+          ? '<div class="row" style="margin-top:18px;width:100%"><input class="input" type="datetime-local" id="quit-time" value="' + localInputValue(q) + '" max="' + localInputValue(new Date()) + '"><button class="btn sm" data-action="rit-time-save">OK</button></div>'
+          : '<p class="small muted" style="margin-top:16px">Старт в ' + hh + ' · <button class="link" style="padding:4px" data-action="rit-time-edit">Изменить время</button></p>') +
+        (state.ritual.disposed === "soon" ? '<p class="small muted">Напомню убрать вейп · <button class="link" style="padding:4px" data-action="dispose-ics">📅 В календарь</button></p>' : "") +
+        '<div class="btns" style="width:100%"><a class="btn" href="#/today">На главную</a></div>';
+    }
+    return '<div class="screen flow ritual-bg">' + close + '<div class="ritual-step">' + body + "</div></div>";
+  }
+  function ritualFinish(disposed) {
+    var r = ui.ritual;
+    state.ritual.quitAt = (r.puffAt || new Date()).toISOString();
+    state.ritual.disposed = disposed;
+    state.ritual.disposedAt = disposed === "done" ? new Date().toISOString() : null;
+    state.celebrated = [];
+    r.xpNow = grant("ritual", 100);
+    var fresh = persist();
+    r.step = 5;
+    ui.lastKey = ""; ui.dir = "fwd";
+    render();
+    celebrate(r.xpNow ? "Ты " + g("свободен", "свободна") + "! +100 XP" : null);
+    announceBadges(fresh.filter(function (id) { return id !== "ritual"; }), 2600);
+  }
+  function disposeIcs() {
+    var start = new Date(Date.now() + 60 * 60000);
+    var text = L.buildOnceIcs("dispose-" + Date.now(), start, "Свободен: убери вейп и запасы", "Убери всё, что осталось. Сразу и полностью.");
+    download("svoboden-ubrat.ics", text, "text/calendar;charset=utf-8");
+  }
+
+  /* ---------------- SOS ---------------- */
+  function freshSos() {
+    var pool = C.sosPhrases;
+    var start = (state.sos.length * 3) % pool.length;
+    var picks = [pool[start], pool[(start + 1) % pool.length], pool[(start + 2) % pool.length]];
+    return { id: uid(), step: 1, startedAt: new Date().toISOString(), phrases: picks, pIdx: 0, trigger: "", craving: 0, note: "", breathDone: false, xpNow: false };
+  }
+  function sosHtml() {
+    if (!ui.sos) ui.sos = freshSos();
+    var s = ui.sos;
+    var top = '<div class="topbar"><a class="icon-btn" href="#/today" aria-label="Закрыть">' + ICONS.close + "</a>" +
+      (s.step < 5 ? dotsHtml(4, s.step - 1, s.step === 3 ? "" : "") : "<span></span>") + '<span style="width:44px"></span></div>';
+    var reason = state.profile && state.profile.reason;
+    if (s.step === 1) {
+      return '<div class="screen flow">' + top +
+        '<div class="center rise" style="margin-top:18px">' + mascot("concern", 150, "concern").replace('class="mascot', 'style="margin:0 auto" class="mascot') + "</div>" +
+        '<div class="want rise"><div class="lbl">Ты хочешь:</div><div class="txt">' + esc(reason ? reason : g("Быть свободным", "Быть свободной")) + "</div></div>" +
+        '<p class="sub center rise" style="margin-top:16px;font-size:18px">Волна пройдёт.<br>Подыши со мной минуту.</p>' +
+        '<div class="grow"></div><div class="btns"><button class="btn rise" data-action="sos-breathe">Дышать</button></div></div>';
+    }
+    if (s.step === 2) {
+      return '<div class="screen flow">' + top +
+        '<h1 class="h2 center rise" style="margin-top:14px">Дыши за кругом</h1>' +
+        '<div class="breath rise"><div class="halo"></div><div class="orb" id="orb"></div><div class="label"><b id="b-label">Вдох</b><span id="b-count">4</span></div></div>' +
+        '<div class="bprog"><i id="b-prog"></i></div>' +
+        '<div class="center" style="margin-top:14px">' + (canSpeak ? '<button class="listen press' + (state.settings.voice ? " on" : "") + '" data-action="sos-voice">' + (state.settings.voice ? "🔊 Голос включён" : "🔈 Голос") + "</button>" : "") + "</div>" +
+        '<div class="grow"></div><div class="center"><button class="link muted" data-action="sos-skip">Пропустить</button></div></div>';
+    }
+    if (s.step === 3) {
+      var icons = ["🌊", "🍃", "✨"];
+      return '<div class="screen flow">' + top.replace('<span style="width:44px"></span></div>', listenBtn(ui.speaking) + (canSpeak ? "" : '<span style="width:44px"></span>') + "</div>") +
+        '<div class="deck rise" data-deck="sos" style="margin-top:24px"><div class="track" style="transform:translateX(' + (-s.pIdx * 100) + '%)">' +
+        s.phrases.map(function (p, i) { return slideHtml({ e: icons[i], t: p }, i, i === s.pIdx); }).join("") + "</div></div>" +
+        dotsHtml(3, s.pIdx, "data-deck-dots") +
+        '<div class="deck-nav"><button class="icon-btn" data-action="deck-prev" aria-label="Назад"' + (s.pIdx === 0 ? ' style="visibility:hidden"' : "") + ">" + ICONS.back + '</button><button class="btn" data-action="deck-next" data-deck-next>' + (s.pIdx === 2 ? "Дальше" : "Ещё") + "</button></div></div>";
+    }
+    if (s.step === 4) {
+      var p = state.profile;
+      var mine = (p && p.triggers) || [];
+      var ids = mine.concat(L.TRIGGERS.map(function (x) { return x.id; }).filter(function (id) { return mine.indexOf(id) === -1; }));
+      var scale = "";
+      for (var n = 1; n <= 10; n++) scale += '<button type="button" class="' + (s.craving === n ? "on" : s.craving > n ? "fill" : "") + '" data-action="sos-level" data-value="' + n + '">' + n + "</button>";
+      return '<div class="screen flow">' + top +
+        '<h1 class="h2 rise" style="margin-top:14px">Где накрыло?</h1>' +
+        '<div class="chips rise" style="margin-top:12px">' + ids.map(function (id) {
+          return chip("sos-trigger", id, s.trigger === id, L.triggerIcon(id) + " " + (id === "custom" ? (p.customTrigger || "Свой вариант") : L.triggerLabel(id)));
+        }).join("") + "</div>" +
+        '<h2 class="h3 rise" style="margin-top:22px">Насколько сильно?</h2><div class="scale rise" style="margin-top:10px">' + scale + "</div>" +
+        '<details class="details rise"' + (s.note ? " open" : "") + '><summary>+ Добавить мысль</summary><textarea class="textarea" data-field="sos.note" placeholder="Что крутилось в голове?" maxlength="300">' + esc(s.note) + "</textarea></details>" +
+        '<div class="grow"></div><div class="btns"><button class="btn" data-action="sos-save">Сохранить</button><button class="link muted center" data-action="sos-skiplog">Пропустить</button></div></div>';
+    }
+    return '<div class="screen flow"><div class="celebrate">' + mascot("joy", 190, "bounce") +
+      '<h1 class="h1">Волна прошла 🌊✨</h1><p class="sub" style="font-size:20px">Ты ' + esc(g("справился", "справилась")) + "</p>" +
+      (s.xpNow ? '<div class="xp-pill">+20 XP</div>' : "") + "</div>" +
+      '<div class="btns"><a class="btn" href="#/today">Готово</a></div></div>';
+  }
+  function sosFinish(logged) {
+    var s = ui.sos;
+    state.sos.push({ id: s.id, at: new Date().toISOString(), trigger: logged ? s.trigger : "", craving: logged ? s.craving : 0, note: logged ? String(s.note || "").trim() : "", breathDone: s.breathDone, logged: !!(logged && (s.trigger || s.craving)) });
+    s.xpNow = grant("sos:" + s.id, 20);
+    var fresh = persist();
+    s.step = 5;
+    stopBreath();
+    ui.lastKey = ""; ui.dir = "fwd";
+    render();
+    celebrate(s.xpNow ? "Волна прошла! +20 XP" : null);
+    announceBadges(fresh, 2600);
+  }
+
+  /* breathing engine: in 4 / hold 4 / out 6, 4 cycles ≈ 1 minute */
+  function stopBreath() {
+    ui.breathTimers.forEach(function (id) { clearTimeout(id); clearInterval(id); });
+    ui.breathTimers = [];
+  }
+  function startBreath() {
+    stopBreath();
+    var phases = [["in", "Вдох", 4], ["hold", "Пауза", 4], ["out", "Выдох", 6]];
+    var cycles = 4;
+    var total = cycles * 14;
+    var t0 = Date.now();
+    var orb = document.getElementById("orb");
+    var lab = document.getElementById("b-label");
+    var cnt = document.getElementById("b-count");
+    var prog = document.getElementById("b-prog");
+    if (!orb) return;
+    var lastPhase = -1;
+    function tick() {
+      var sec = (Date.now() - t0) / 1000;
+      if (sec >= total) {
+        stopBreath();
+        ui.sos.breathDone = true;
+        if (prog) prog.style.width = "100%";
+        buzz([30, 50, 30]);
+        if (location.hash.indexOf("sos") >= 0 && ui.sos && ui.sos.step === 2) {
+          ui.sos.step = 3; ui.lastKey = ""; ui.dir = "fwd"; render();
+        }
+        return;
+      }
+      var inCycle = sec % 14;
+      var idx = inCycle < 4 ? 0 : inCycle < 8 ? 1 : 2;
+      var phaseStart = idx === 0 ? 0 : idx === 1 ? 4 : 8;
+      var left = Math.ceil(phases[idx][2] - (inCycle - phaseStart));
+      if (idx !== lastPhase) {
+        lastPhase = idx;
+        orb.className = "orb " + phases[idx][0];
+        lab.textContent = phases[idx][1];
+        buzz(idx === 1 ? 15 : 30);
+        if (state.settings.voice) { try { window.speechSynthesis.cancel(); } catch (e) {} speak(phases[idx][1]); }
+      }
+      cnt.textContent = String(Math.max(1, left));
+      if (prog) prog.style.width = Math.min(100, (sec / total) * 100) + "%";
+    }
+    orb.className = "orb";
+    void orb.offsetWidth;
+    tick();
+    ui.breathTimers.push(setInterval(tick, 250));
+  }
+
+  /* ---------------- progress ---------------- */
+  function hexToRgb(h) { var n = parseInt(h.slice(1), 16); return [(n >> 16) & 255, (n >> 8) & 255, n & 255]; }
+  function mix(a, b, k) {
+    var x = hexToRgb(a), y = hexToRgb(b);
+    k = Math.max(0, Math.min(1, k));
+    return "rgb(" + x.map(function (v, i) { return Math.round(v + (y[i] - v) * k); }).join(",") + ")";
+  }
+  function avatar(female, p) {
+    var skin = mix("#F4CBA8", "#CDBBAE", p.dull);
+    var skinDark = mix("#E3AE8A", "#B49F92", p.dull);
+    var hair = mix(female ? "#5B3A29" : "#3E2C23", "#BDB8B4", p.grey);
+    var shirt = p.good ? "#8B6FE0" : "#9D97AC";
+    var bg = p.good ? "#E6DBFB" : "#E1DEE6";
+    var dr = p.droop, tl = p.tilt;
+    var sm = p.smile;
+    var s = '<svg viewBox="0 0 200 220" aria-hidden="true">';
+    s += '<circle cx="100" cy="112" r="92" fill="' + bg + '"/>';
+    if (p.good) s += '<circle cx="100" cy="112" r="92" fill="none" stroke="#fff" stroke-width="3" opacity=".7"/>';
+    s += '<g transform="translate(0 ' + (dr * 0.6).toFixed(1) + ')">';
+    s += '<path d="M' + (28 + dr) + " 220 C" + (30 + dr) + " " + (182 + dr) + " " + (60 + dr * 0.5) + " 168 100 168 C" + (140 - dr * 0.5) + " 168 " + (170 - dr) + " " + (182 + dr) + " " + (172 - dr) + ' 220 Z" fill="' + shirt + '"/>';
+    s += '<rect x="88" y="140" width="24" height="34" rx="8" fill="' + skinDark + '"/>';
+    s += "</g>";
+    s += '<g transform="translate(0 ' + dr.toFixed(1) + ") rotate(" + tl.toFixed(1) + ' 100 150)">';
+    if (female) s += '<path d="M50 112 C44 46 156 46 150 112 L156 178 C132 190 68 190 44 178 Z" fill="' + hair + '"/>';
+    s += '<ellipse cx="56" cy="112" rx="8" ry="11" fill="' + skinDark + '"/><ellipse cx="144" cy="112" rx="8" ry="11" fill="' + skinDark + '"/>';
+    s += '<ellipse cx="100" cy="106" rx="44" ry="52" fill="' + skin + '"/>';
+    if (female) {
+      s += '<path d="M56 104 C54 60 84 48 104 50 C132 52 150 72 144 106 C130 84 106 76 84 80 C70 84 60 94 56 104 Z" fill="' + hair + '"/>';
+    } else {
+      s += '<path d="M56 100 C52 70 60 54 74 50 L72 78 C64 84 58 92 56 100 Z M144 100 C148 70 140 54 126 50 L128 78 C136 84 142 92 144 100 Z" fill="' + hair + '"/>';
+      var th = p.thin * 22;
+      s += '<path d="M58 92 C54 56 82 44 102 44 C128 44 150 58 142 92 C134 ' + (76 - th * 0.8).toFixed(1) + " 118 " + (70 - th).toFixed(1) + " 100 " + (72 - th).toFixed(1) + " C84 " + (72 - th).toFixed(1) + " 66 " + (78 - th * 0.8).toFixed(1) + ' 58 92 Z" fill="' + hair + '"/>';
+    }
+    s += '<path d="M76 ' + (92 + p.worry * 2) + " L90 " + (90 - p.worry * 2) + " M124 " + (92 + p.worry * 2) + " L110 " + (90 - p.worry * 2) + '" stroke="' + hair + '" stroke-width="3.5" stroke-linecap="round"/>';
+    s += '<ellipse cx="83" cy="119" rx="10" ry="4.5" fill="#7E5F78" opacity="' + p.shadow.toFixed(2) + '"/><ellipse cx="117" cy="119" rx="10" ry="4.5" fill="#7E5F78" opacity="' + p.shadow.toFixed(2) + '"/>';
+    s += '<circle cx="83" cy="109" r="4.6" fill="#2A2340"/><circle cx="117" cy="109" r="4.6" fill="#2A2340"/><circle cx="84.5" cy="107.5" r="1.4" fill="#fff"/><circle cx="118.5" cy="107.5" r="1.4" fill="#fff"/>';
+    s += '<ellipse cx="72" cy="128" rx="8" ry="5" fill="#F58FB0" opacity="' + p.blush.toFixed(2) + '"/><ellipse cx="128" cy="128" rx="8" ry="5" fill="#F58FB0" opacity="' + p.blush.toFixed(2) + '"/>';
+    s += '<path d="M100 112 q-4 11 2 13" stroke="' + skinDark + '" stroke-width="2.5" fill="none" stroke-linecap="round"/>';
+    s += '<path d="M86 ' + (139 - sm * 2).toFixed(1) + " Q100 " + (139 + sm * 9).toFixed(1) + " 114 " + (139 - sm * 2).toFixed(1) + '" stroke="#A0525E" stroke-width="3.2" fill="none" stroke-linecap="round"/>';
+    s += '<g stroke="' + skinDark + '" stroke-width="1.8" fill="none" stroke-linecap="round" opacity="' + p.wrinkle.toFixed(2) + '"><path d="M84 76 q16 -4 32 0"/><path d="M88 83 q12 -3 24 0"/><path d="M80 126 q-4 8 1 15"/><path d="M120 126 q4 8 -1 15"/></g>';
+    s += "</g></svg>";
+    return s;
+  }
+  var LOOK_YEARS = [0, 5, 10, 20];
+  function lookHtml() {
+    var p = state.profile;
+    var female = p.gender === "female";
+    var idx = ui.lookIdx;
+    var kBad = [0, 0.4, 0.7, 1][idx];
+    var kAge = [0, 0.15, 0.3, 0.55][idx];
+    var bad = { good: false, dull: 0.85 * kBad, shadow: 0.06 + 0.5 * kBad, droop: 8 * kBad, tilt: 4 * kBad, grey: Math.min(1, 0.35 * kBad + 0.45 * kAge), thin: female ? 0 : 0.65 * kBad, smile: 1 - 1.5 * kBad, worry: kBad, wrinkle: Math.min(1, 0.5 * kBad + 0.4 * kAge), blush: 0.55 - 0.5 * kBad };
+    var good = { good: true, dull: 0, shadow: 0.05, droop: 0, tilt: 0, grey: 0.45 * kAge, thin: female ? 0 : 0.2 * kAge, smile: 1, worry: 0, wrinkle: 0.45 * kAge, blush: 0.55, };
+    var capsBad = ["Двигай ползунок", "Тусклая кожа, усталый вид", "Тени под глазами, меньше сил", "Выглядишь старше своих лет"];
+    var capsGood = ["и смотри разницу", "Свежий цвет лица, больше сил", "Бодрый вид, лёгкое дыхание", "Возраст тебе к лицу"];
+    var age = (p.age || 0) + LOOK_YEARS[idx];
+    var ageTxt = p.age ? age + " " + plural(age, "год", "года", "лет") : (LOOK_YEARS[idx] ? "+" + LOOK_YEARS[idx] + " лет" : "Сейчас");
+    return '<div class="look">' +
+      '<div class="side bad"><div class="tag">Если продолжать</div>' + avatar(female, bad) + '<div class="age">' + ageTxt + '</div><div class="cap">' + esc(capsBad[idx]) + "</div></div>" +
+      '<div class="side good"><div class="tag">Без вейпа</div>' + avatar(female, good) + '<div class="age">' + ageTxt + '</div><div class="cap">' + esc(capsGood[idx]) + "</div></div></div>" +
+      '<div class="yr-slider"><input type="range" min="0" max="3" step="1" value="' + idx + '" data-field="look" aria-label="Через сколько лет"><div class="yr-ticks">' +
+      ["Сейчас", "+5 лет", "+10 лет", "+20 лет"].map(function (l, i) { return '<span class="' + (i === idx ? "on" : "") + '">' + l + "</span>"; }).join("") + "</div></div>";
+  }
+  function journalHtml() {
+    var logs = (state.sos || []).filter(function (x) { return x.logged; });
+    if (!logs.length) {
+      return '<p class="muted">Пока пусто. Когда потянет — жми SOS.</p>';
+    }
+    var counts = {};
+    logs.forEach(function (x) { if (x.trigger) counts[x.trigger] = (counts[x.trigger] || 0) + 1; });
+    var keys = Object.keys(counts).sort(function (a, b) { return counts[b] - counts[a]; }).slice(0, 5);
+    var max = Math.max.apply(null, keys.map(function (k) { return counts[k]; }).concat([1]));
+    var p = state.profile;
+    var bars = keys.map(function (k) {
+      return '<div class="barrow"><span>' + L.triggerIcon(k) + '</span><div class="bt"><i style="--w:' + Math.round(counts[k] / max * 100) + '%"></i></div><span>' + counts[k] + "</span></div>" +
+        '<div class="barlabel">' + esc(k === "custom" ? (p.customTrigger || "Свой вариант") : L.triggerLabel(k)) + "</div>";
+    }).join("");
+    var tod = [0, 0, 0, 0];
+    logs.forEach(function (x) {
+      if (!x.at) return;
+      var h = new Date(x.at).getHours();
+      tod[h >= 5 && h < 12 ? 0 : h >= 12 && h < 17 ? 1 : h >= 17 && h < 23 ? 2 : 3]++;
+    });
+    var tmax = Math.max.apply(null, tod.concat([1]));
+    var todHtml = '<div class="tod">' + ["Утро", "День", "Вечер", "Ночь"].map(function (l, i) {
+      return '<div class="col"><span>' + tod[i] + '</span><i style="--h:' + Math.round(tod[i] / tmax * 80) + 'px;height:' + Math.round(tod[i] / tmax * 80) + 'px"></i><span>' + l + "</span></div>";
+    }).join("") + "</div>";
+    var last = logs.slice(-4).reverse().map(function (x) {
+      var d = x.at ? new Date(x.at) : null;
+      var when = d ? d.toLocaleDateString("ru-RU", { day: "numeric", month: "short" }) + ", " + String(d.getHours()).padStart(2, "0") + ":" + String(d.getMinutes()).padStart(2, "0") : "";
+      return '<div class="li"><span class="ic">' + L.triggerIcon(x.trigger) + "</span><span>" + esc(when) + (x.note ? " · " + esc(x.note.slice(0, 40)) : "") + "</span>" + (x.craving ? '<span class="lv">' + x.craving + "/10</span>" : "") + "</div>";
+    }).join("");
+    return (bars ? '<div class="bars">' + bars + "</div>" : "") + '<div class="card-title" style="margin-top:18px">По времени</div>' + todHtml + '<div class="log">' + last + "</div>";
+  }
+  function progressHtml() {
+    var lv = L.levelForXp(state.xp);
+    var stats;
+    if (freeMode()) {
+      stats = statsHtml("");
+    } else {
+      var waves = state.sos.length;
+      stats = '<div class="stats rise">' +
+        '<div class="stat"><div class="se">📚</div><div class="sv">' + doneCount() + '/7</div><div class="sl">уроков</div></div>' +
+        '<div class="stat"><div class="se">🌊</div><div class="sv">' + waves + '</div><div class="sl">' + plural(waves, "волна", "волны", "волн") + ' пройдено</div></div>' +
+        '<div class="stat"><div class="se">🗓️</div><div class="sv">' + prepDay() + '</div><div class="sl">день пути</div></div></div>';
+    }
+    var have = {};
+    (state.badges || []).forEach(function (id) { have[id] = 1; });
+    var badges = L.BADGES.map(function (b) {
+      return '<div class="badge ' + (have[b.id] ? "on" : "off") + '"><div class="bi">' + b.icon + "</div><b>" + t(b.name) + "</b><span>" + esc(b.desc) + "</span></div>";
+    }).join("");
+    return '<div class="screen"><h1 class="h1 rise">Прогресс</h1>' +
+      '<div class="card level-card rise"><div class="lvl"><div class="num">' + lv.index + '</div><div><div class="h3">' + esc(lv.current.name) + '</div><div class="meta">' + state.xp + " XP" +
+      (lv.next ? " · до «" + esc(lv.next.name) + "» " + (lv.next.min - state.xp) + " XP" : " · максимум!") + '</div></div></div><div class="xpbar"><i style="--w:' + Math.round(lv.ratio * 100) + '%"></i></div></div>' +
+      stats +
+      '<div class="card rise"><div class="h3">Твоя внешность</div><div id="look">' + lookHtml() + "</div></div>" +
+      '<div class="card rise"><div class="h3" style="margin-bottom:12px">Значки</div><div class="badges">' + badges + "</div></div>" +
+      '<div class="card rise"><div class="h3" style="margin-bottom:12px">Журнал тяги</div>' + journalHtml() + "</div>" +
+      "</div>" + tabbar("progress");
+  }
+
+  /* ---------------- more & co ---------------- */
+  function backTop(title) {
+    return '<div class="topbar"><a class="icon-btn" href="#/more" aria-label="Назад">' + ICONS.back + '</a><span class="title">' + esc(title || "") + '</span><span style="width:44px"></span></div>';
+  }
+  function moreHtml() {
+    var items = [
+      ["#/reminders", "🔔", "Напоминания"],
+      ["#/profile", "👤", "Профиль"]
+    ];
+    if (freeMode()) items.push(["#/relapse", "💜", "Был срыв"]);
+    items.push(["#/about", "ℹ️", "О приложении"]);
+    var html = '<div class="screen"><h1 class="h1 rise">Ещё</h1><div class="menu rise">' +
+      items.map(function (it) { return '<a href="' + it[0] + '"><span class="mi">' + it[1] + "</span>" + esc(it[2]) + '<span class="chev">›</span></a>'; }).join("") + "</div>" +
+      '<div class="card-title rise" style="margin-top:26px">Данные</div><div class="menu rise" style="margin-top:0">' +
+      '<button data-action="export"><span class="mi">💾</span>Сохранить копию</button>' +
+      '<button data-action="pick-import"><span class="mi">📂</span>Загрузить копию</button>' +
+      '<button data-action="reset-ask" class="danger"><span class="mi">🗑️</span>Стереть всё</button></div>' +
+      '<input type="file" id="import-file" accept="application/json,.json" hidden>';
+    if (ui.resetArmed) {
+      html += '<div class="card rise"><div class="h3">Стереть все данные?</div><p class="muted" style="margin-top:6px">Путь, таймер и значки исчезнут.</p>' +
+        '<div class="btns"><button class="btn sos" data-action="reset-confirm">Да, стереть</button><button class="btn ghost" data-action="reset-cancel">Отмена</button></div></div>';
+    }
+    return html + "</div>" + tabbar("more");
+  }
+  function remindersHtml() {
+    var r = state.settings.reminders;
+    return '<div class="screen">' + backTop("Напоминания") +
+      '<h1 class="h1 rise" style="margin-top:12px">Напоминания</h1><p class="sub rise">Добавим их в календарь телефона</p>' +
+      '<div class="card rise"><div class="row between"><div><div class="h3">' + (freeMode() ? "☀️ Утро" : "📚 Урок дня") + '</div><div class="meta">каждый день</div></div><input class="input" style="width:120px" type="time" data-field="rem.morning" value="' + esc(r.morning) + '"></div></div>' +
+      '<div class="card rise"><div class="row between"><div><div class="h3">🌙 Вечер</div><div class="meta">как прошёл день</div></div><input class="input" style="width:120px" type="time" data-field="rem.evening" value="' + esc(r.evening) + '"></div></div>' +
+      '<div class="btns rise"><button class="btn" data-action="download-ics">📅 Добавить в календарь</button></div>' +
+      '<p class="small muted center rise" style="margin-top:12px">Откроется календарь — нажми «Добавить все»</p></div>';
+  }
+  function editForm() {
+    var p = state.profile;
+    if (!ui.profileForm) {
+      ui.profileForm = {
+        name: p.name, age: String(p.age || ""), gender: p.gender, vapeType: p.vapeType, units: p.unitsPerMonth || 1,
+        ml: p.mlPerUnit > 0 ? p.mlPerUnit : "unknown", price: p.priceUnknown ? "" : String(p.costPerUnit), priceUnknown: p.priceUnknown,
+        currency: p.currency, reason: p.reason
+      };
+    }
+    return ui.profileForm;
+  }
+  function profileHtml() {
+    var f = editForm();
+    var vt = L.vapeType(f.vapeType);
+    var mlKnown = L.ML_OPTIONS.indexOf(Number(f.ml)) >= 0;
+    return '<div class="screen">' + backTop("Профиль") +
+      '<h1 class="h1 rise" style="margin-top:12px">Профиль</h1>' +
+      '<div class="field rise"><label class="label" for="p-name">Имя</label><input id="p-name" class="input" data-field="pf.name" value="' + esc(f.name) + '" maxlength="40"></div>' +
+      '<div class="field rise"><label class="label" for="p-age">Возраст</label><input id="p-age" class="input" style="max-width:140px" data-field="pf.age" value="' + esc(f.age) + '" inputmode="numeric" maxlength="3"></div>' +
+      '<div class="field rise"><span class="label">Ты</span><div class="choice-grid">' + choice("pf-gender", "male", f.gender === "male", "🙋‍♂️", "Мужчина") + choice("pf-gender", "female", f.gender === "female", "🙋‍♀️", "Женщина") + "</div></div>" +
+      '<div class="field rise"><span class="label">Чем вейпишь</span><div class="chips">' + L.VAPE_TYPES.map(function (v) { return chip("pf-type", v.id, f.vapeType === v.id, v.icon + " " + v.label); }).join("") + "</div></div>" +
+      '<div class="field rise"><span class="label">' + esc(vt.ask) + '</span><div class="stepper" style="margin-top:0"><button type="button" data-action="pf-units" data-value="-1" aria-label="Меньше">−</button><span class="val">' + f.units + '</span><button type="button" data-action="pf-units" data-value="1" aria-label="Больше">+</button></div></div>' +
+      '<div class="field rise"><span class="label">' + esc(vt.mlAsk) + '</span><div class="chips">' + L.ML_OPTIONS.map(function (m) { return chip("pf-ml", m, Number(f.ml) === m, m + " мл"); }).join("") +
+      (!mlKnown && f.ml !== "unknown" ? chip("pf-ml", f.ml, true, f.ml + " мл") : "") + chip("pf-ml", "unknown", f.ml === "unknown", "Не знаю") + "</div></div>" +
+      '<div class="field rise"><span class="label">Цена за ' + esc(vt.unit[0]) + "</span>" +
+      (f.priceUnknown ? "" : '<div class="row"><input class="input" data-field="pf.price" value="' + esc(f.price) + '" inputmode="decimal" maxlength="9" placeholder="Например, 15">' + currencySelect(f.currency, "pf.currency") + "</div>") +
+      '<div class="chips" style="margin-top:10px">' + chip("pf-price-unknown", "1", f.priceUnknown, "Не знаю цену") + "</div></div>" +
+      '<div class="field rise"><label class="label" for="p-reason">Моя причина</label><textarea id="p-reason" class="textarea" data-field="pf.reason" maxlength="300">' + esc(f.reason) + "</textarea></div>" +
+      '<div class="err" role="alert">' + esc(ui.err) + "</div>" +
+      '<div class="btns"><button class="btn" data-action="pf-save">Сохранить</button></div></div>';
+  }
+  function saveProfile() {
+    var f = editForm();
+    var age = parseNum(f.age);
+    var price = parseNum(f.price);
+    if (!String(f.name).trim()) { showErr("Напиши имя"); return; }
+    if (!(age >= 18 && age <= 100)) { showErr("Проверь возраст (18+)"); return; }
+    if (!f.priceUnknown && !(price > 0)) { showErr("Впиши цену или нажми «Не знаю цену»"); return; }
+    if (String(f.reason).trim().length < 2) { showErr("Напиши свою причину"); return; }
+    var p = state.profile;
+    p.name = String(f.name).trim(); p.age = Math.round(age); p.gender = f.gender; p.vapeType = f.vapeType;
+    p.unitsPerMonth = f.units; p.mlPerUnit = f.ml === "unknown" ? 0 : Number(f.ml) || 0;
+    p.priceUnknown = !!f.priceUnknown; p.costPerUnit = f.priceUnknown ? 0 : price; p.currency = f.currency; p.reason = String(f.reason).trim();
+    ui.profileForm = null; ui.err = "";
+    persist();
+    toast("Сохранено ✓");
+    location.hash = "#/more";
+  }
+  function relapseHtml() {
+    if (!freeMode()) return null;
+    return '<div class="screen flow">' + backTop("") +
+      '<div class="center rise" style="margin-top:10px">' + mascot("calm", 150, "float").replace('class="mascot', 'style="margin:0 auto" class="mascot') + "</div>" +
+      '<h1 class="h1 center rise" style="margin-top:14px">Бывает.</h1>' +
+      '<p class="sub center rise" style="font-size:18px">Ты не начинаешь с нуля.<br>Всё, что ты ' + esc(g("понял", "поняла")) + ", с тобой.</p>" +
+      '<div class="menu rise" style="margin-top:24px">' +
+      '<button data-action="relapse" data-value="restart"><span class="mi">⏱️</span>Начать таймер заново</button>' +
+      '<button data-action="relapse" data-value="keep"><span class="mi">🌱</span>Одна затяжка — оставить таймер</button>' +
+      '<button data-action="relapse" data-value="lessons"><span class="mi">📚</span>Пройти уроки ещё раз</button></div></div>';
+  }
+  function doRelapse(kind) {
+    var prev = state.ritual.quitAt;
+    state.relapses.push({ at: new Date().toISOString(), previousQuitAt: prev, note: "", kept: kind === "keep" });
+    if (kind === "restart") {
+      state.ritual.quitAt = new Date().toISOString();
+      state.celebrated = [];
+      toast("Таймер запущен заново 💜");
+    } else if (kind === "keep") {
+      toast("Таймер идёт дальше 💜");
+    } else {
+      state.ritual.quitAt = null; state.ritual.disposed = null; state.ritual.disposedAt = null;
+      state.prep.startedOn = todayIso();
+      Object.keys(state.prep.lessons).forEach(function (k) { state.prep.lessons[k].completedAt = null; });
+      state.celebrated = [];
+      ui.ritual = null;
+      toast("Путь начат заново 🌱");
+    }
+    persist();
+    location.hash = "#/today";
+  }
+  function aboutHtml() {
+    var ios = ui.aboutTab === "ios";
+    var steps = ios
+      ? [["Открой сайт в Safari", ICONS.compass], ["Нажми «Поделиться»", ICONS.share], ["Выбери «На экран „Домой“»", ICONS.plusSq], ["Нажми «Добавить»", ICONS.check]]
+      : [["Открой сайт в Chrome", ICONS.chrome], ["Нажми ⋮ в углу", ICONS.dots3], ["«Добавить на главный экран»", ICONS.plusSq], ["Нажми «Установить»", ICONS.check]];
+    return '<div class="screen">' + backTop("") +
+      '<div class="center rise" style="margin-top:6px">' + mascot("happy", 150, "float").replace('class="mascot', 'style="margin:0 auto" class="mascot') + "</div>" +
+      '<h1 class="h1 center rise" style="margin-top:10px">О приложении</h1>' +
+      '<p class="sub center rise">Спокойный путь без вейпа.<br>Без силы воли и страха.</p>' +
+      '<div class="card rise"><div class="h3" style="margin-bottom:12px">Как установить</div><div class="seg"><button class="' + (ios ? "on" : "") + '" data-action="about-tab" data-value="ios">iPhone</button><button class="' + (ios ? "" : "on") + '" data-action="about-tab" data-value="android">Android</button></div>' +
+      '<div class="steps">' + steps.map(function (s, i) { return '<div class="istep"><span class="n">' + (i + 1) + "</span><span>" + esc(s[0]) + '</span><span class="pic">' + s[1] + "</span></div>"; }).join("") + "</div></div>" +
+      '<div class="card rise"><div class="row"><span style="font-size:24px">🔒</span><span>Данные хранятся только на этом телефоне</span></div><div class="row" style="margin-top:12px"><span style="font-size:24px">📶</span><span>Работает без интернета</span></div></div>' +
+      '<p class="install-line rise">Свободен · версия 6</p></div>';
+  }
+
+  /* ---------------- modals ---------------- */
+  function modalHtml() {
+    var m = ui.modal;
+    if (!m) return "";
+    if (m.type === "note") {
+      return '<div class="overlay" data-action="modal-bg"><div class="sheet" role="dialog" aria-label="Заметка"><div class="h2">✏️ Заметка на сегодня</div>' +
+        '<textarea class="textarea" id="note-text" style="margin-top:14px" placeholder="Что заметил' + esc(g("", "а")) + ' сегодня?" maxlength="1000">' + esc(ui.noteText) + "</textarea>" +
+        '<div class="btns"><button class="btn" data-action="note-save">Сохранить</button><button class="link muted center" data-action="modal-close">Закрыть</button></div></div></div>';
+    }
+    if (m.type === "milestone") {
+      var ms = C.milestones.filter(function (x) { return x.id === m.id; })[0];
+      var b = badgeById(m.id);
+      return '<div class="overlay center" data-action="modal-bg"><div class="pop-card" role="dialog">' + mascot("joy", 150, "bounce") +
+        '<h2 class="h1" style="margin-top:12px">' + esc(ms.title) + '</h2><p class="sub" style="font-size:18px">' + t(ms.text) + "</p>" +
+        (b ? '<div class="badge-pop"><span class="bi">' + b.icon + "</span>Значок «" + t(b.name) + "»</div>" : "") +
+        '<div class="btns"><button class="btn party" data-action="modal-close">Ура!</button></div></div></div>';
+    }
+    return "";
+  }
+  function renderModal() {
+    var host = document.getElementById("modal-host");
+    if (!host) { host = document.createElement("div"); host.id = "modal-host"; document.body.appendChild(host); }
+    host.innerHTML = modalHtml();
+    var ta = document.getElementById("note-text");
+    if (ta) setTimeout(function () { ta.focus(); }, 300);
+  }
+
+  /* ---------------- router ---------------- */
+  function parseRoute() {
+    var raw = (location.hash || "#/today").replace(/^#\/?/, "");
+    var parts = raw.split("/").filter(Boolean);
+    return { name: parts[0] || "today", rest: parts.slice(1) };
+  }
+  function currentKey() { var r = parseRoute(); return state.profile ? r.name + "/" + r.rest.join("/") : "onboard/" + (state.draft ? state.draft.step : 1); }
+  function viewHtml(r) {
+    if (!state.profile) return onboardHtml();
+    var n = r.name;
+    if (n === "today") return freeMode() ? todayFree() : todayPrep();
+    if (n === "path") return pathHtml();
+    if (n === "lesson") return lessonHtml(Number(r.rest[0]));
+    if (n === "ritual") return ritualHtml();
+    if (n === "sos") return sosHtml();
+    if (n === "progress") return progressHtml();
+    if (n === "more") return moreHtml();
+    if (n === "reminders") return remindersHtml();
+    if (n === "profile") return profileHtml();
+    if (n === "relapse") return relapseHtml();
+    if (n === "about") return aboutHtml();
+    return null;
+  }
+  function clearTyping() { ui.timers.forEach(function (id) { clearTimeout(id); clearInterval(id); }); ui.timers = []; }
+  function render() {
+    var r = parseRoute();
+    var key = currentKey();
+    var same = key === ui.lastKey;
+    if (!same) {
+      /* leaving a route */
+      if (ui.lastName && ui.lastName !== r.name) {
+        stopSpeech(); stopBreath();
+        if (ui.lastName === "lesson") ui.lesson = null;
+        if (ui.lastName === "sos") ui.sos = null;
+        if (ui.lastName === "ritual") ui.ritual = null;
+        if (ui.lastName === "profile") ui.profileForm = null;
+        if (ui.lastName === "more") ui.resetArmed = false;
+        ui.err = "";
+      }
+      if (r.name === "lesson" && ui.lesson && ui.lesson.id !== Number(r.rest[0])) { stopSpeech(); ui.lesson = null; }
+    }
+    var html = viewHtml(r);
+    if (html == null) { location.replace("#/today"); return; }
+    var dir = ui.dir;
+    if (!dir) {
+      var fromFlow = FLOWS.indexOf(ui.lastName) >= 0, toFlow = FLOWS.indexOf(r.name) >= 0;
+      dir = toFlow && !fromFlow ? "fwd" : fromFlow && !toFlow ? "back" : "fade";
+    }
+    ui.dir = null;
+    var y = window.scrollY;
+    clearTyping();
+    app.className = same ? "static" : "";
+    app.innerHTML = html;
+    var scr = app.querySelector(".screen");
+    if (scr && !same) scr.classList.add("enter-" + dir);
+    if (same) window.scrollTo(0, y); else window.scrollTo(0, 0);
+    ui.lastKey = key;
+    ui.lastName = state.profile ? r.name : "onboard";
+    afterRender(r, same);
+  }
+  function afterRender(r, same) {
+    var rises = app.querySelectorAll(".rise");
+    Array.prototype.forEach.call(rises, function (el, i) { if (!el.style.getPropertyValue("--i")) el.style.setProperty("--i", Math.min(i, 10)); });
+    Array.prototype.forEach.call(app.querySelectorAll("[data-type]"), function (el) {
+      var full = el.querySelector(".ghost").textContent;
+      var live = el.querySelector(".live");
+      if (same || reduceMotion) { live.textContent = full; return; }
+      var i = 0;
+      live.classList.add("caret");
+      var start = setTimeout(function () {
+        var iv = setInterval(function () {
+          i++;
+          live.textContent = full.slice(0, i);
+          if (i >= full.length) { clearInterval(iv); setTimeout(function () { live.classList.remove("caret"); }, 900); }
+        }, 34);
+        ui.timers.push(iv);
+      }, 450);
+      ui.timers.push(start);
+    });
+    var deck = app.querySelector(".deck");
+    if (deck) bindDeck(deck);
+    if (r.name === "sos" && ui.sos && ui.sos.step === 2 && !same) setTimeout(startBreath, 350);
+    if (r.name === "today" && freeMode()) setTimeout(checkMilestones, same ? 0 : 900);
+  }
+  function bindDeck(deck) {
+    var track = deck.querySelector(".track");
+    var x0 = 0, y0 = 0, dx = 0, active = false, horiz = null, w = 1;
+    function idx() { return deck.dataset.deck === "lesson" ? ui.lesson.idx : ui.sos.pIdx; }
+    deck.addEventListener("pointerdown", function (e) {
+      active = true; horiz = null; dx = 0; x0 = e.clientX; y0 = e.clientY; w = deck.clientWidth || 1;
+    });
+    deck.addEventListener("pointermove", function (e) {
+      if (!active) return;
+      var mx = e.clientX - x0, my = e.clientY - y0;
+      if (horiz === null && (Math.abs(mx) > 8 || Math.abs(my) > 8)) horiz = Math.abs(mx) > Math.abs(my);
+      if (!horiz) return;
+      dx = mx;
+      var n = track.children.length, i = idx();
+      var resist = (i === 0 && dx > 0) || (i === n - 1 && dx < 0) ? 0.35 : 1;
+      track.classList.add("drag");
+      track.style.transform = "translateX(calc(" + (-i * 100) + "% + " + dx * resist + "px))";
+    });
+    function end() {
+      if (!active) return;
+      active = false;
+      track.classList.remove("drag");
+      if (horiz && Math.abs(dx) > Math.min(60, w * 0.18)) {
+        if (dx < 0) { if (idx() < track.children.length - 1) { setDeckIdx(idx() + 1); if (ui.speaking) speakCurrent(); } else setDeckIdx(idx()); }
+        else { setDeckIdx(idx() - 1); if (ui.speaking) speakCurrent(); }
+      } else {
+        setDeckIdx(idx());
+      }
+    }
+    deck.addEventListener("pointerup", end);
+    deck.addEventListener("pointercancel", end);
+    deck.addEventListener("pointerleave", end);
+  }
+
+  /* ---------------- clock ---------------- */
+  function tick() {
+    if (!freeMode()) return;
+    var hms = document.querySelector('[data-clock="hms"]');
+    var rit = document.querySelector('[data-clock="ritual"]');
+    if (!hms && !rit) return;
+    var tp = timerParts();
+    if (rit) rit.textContent = L.formatHms(tp.el);
+    if (hms) {
+      hms.textContent = L.formatHms(tp.el);
+      var dd = document.querySelector('[data-clock="days"]');
+      if (dd && dd.textContent !== String(tp.sp.days)) { dd.textContent = tp.sp.days; document.querySelector('[data-clock="dunit"]').textContent = plural(tp.sp.days, "день", "дня", "дней"); }
+      var left = document.querySelector('[data-clock="left"]');
+      if (left) left.textContent = tp.left;
+      var bar = document.querySelector(".ring-timer .bar");
+      if (bar) { var full = Number(bar.dataset.ringFull); bar.style.animation = "none"; bar.setAttribute("stroke-dashoffset", (full * (1 - Math.min(1, tp.ratio))).toFixed(2)); }
+      if (tp.sp.secs === 0) {
+        var st = document.querySelector("[data-stats]");
+        if (st) { var tmp = document.createElement("div"); tmp.innerHTML = statsHtml(); st.innerHTML = tmp.firstChild.innerHTML; }
+        checkMilestones();
+      }
+    }
+  }
+
+  /* ---------------- files ---------------- */
   function download(filename, text, type) {
     var blob = new Blob([text], { type: type });
     var url = URL.createObjectURL(blob);
-    var link = document.createElement("a");
-    link.href = url;
-    link.download = filename;
-    document.body.appendChild(link);
-    link.click();
-    link.remove();
-    setTimeout(function () { URL.revokeObjectURL(url); }, 2500);
+    var a = document.createElement("a");
+    a.href = url; a.download = filename;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(function () { URL.revokeObjectURL(url); }, 3000);
   }
-
   function downloadIcs() {
-    var events = notifySlots().filter(function (slot) { return L.validTime(slot.time); }).map(function (slot) {
-      return { id: slot.id, time: slot.time, summary: "Свободен — " + slot.title, description: slot.body };
-    });
-    if (!events.length) {
-      flash("Нет ни одного времени. Поставь утро или вечер.");
-      render();
-      return;
-    }
-    download("svoboden-reminders.ics", L.buildIcs(events, new Date()), "text/calendar;charset=utf-8");
-    flash("Файл календаря скачан. Открой его и добавь все события.");
+    var r = state.settings.reminders;
+    var events = [
+      { id: "morning", time: r.morning, summary: freeMode() ? "Свободен: доброе утро" : "Свободен: урок дня", description: freeMode() ? "Загляни в приложение на минуту." : "3 минуты — и урок пройден." },
+      { id: "evening", time: r.evening, summary: "Свободен: как прошёл день?", description: "Отметь настроение в приложении." }
+    ];
+    download("svoboden-napominaniya.ics", L.buildIcs(events, new Date()), "text/calendar;charset=utf-8");
+    toast("Файл календаря готов 📅");
   }
-
   function exportData() {
-    var copy = JSON.parse(JSON.stringify(state));
-    copy.exportedAt = new Date().toISOString();
-    download("svoboden-backup-" + todayIso() + ".json", JSON.stringify(copy, null, 2), "application/json");
-    flash("Файл с данными скачан. Храни его у себя.");
+    download("svoboden-" + todayIso() + ".json", JSON.stringify(state, null, 2), "application/json");
+    toast("Копия сохранена 💾");
   }
-
   function importFile(file) {
     if (!file) return;
     file.text().then(function (text) {
-      var raw = JSON.parse(text);
-      if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new Error("shape");
-      if (raw.version !== 1 && !raw.profile && !raw.prep) throw new Error("shape");
-      state = Store.normalize(raw);
-      profileForm = null;
-      sos = null;
-      checkDraft = null;
+      var data = Store.normalize(JSON.parse(text));
+      if (!data.profile) throw new Error("no profile");
+      state = data;
       persist();
-      flash("Данные загружены.");
-      go("/today");
-    }).catch(function () {
-      flash("Не получилось прочитать файл. Нужен JSON из «Свободен».");
-      render();
-    });
-  }
-
-  function maybeNotify() {
-    if (typeof Notification === "undefined") return;
-    if (Notification.permission !== "granted") return;
-    if (!state.profile) return;
-    var now = new Date();
-    var today = L.localDate(now);
-    var changed = false;
-    notifySlots().forEach(function (slot) {
-      if (!L.withinMinutes(now, slot.time, 20)) return;
-      var key = today + "|" + slot.id;
-      if (state.settings.notified[key]) return;
-      try {
-        var iconUrl = new URL("icons/icon-192.png", location.href).href;
-        new Notification(slot.title, { body: slot.body, icon: iconUrl, lang: "ru" });
-        state.settings.notified[key] = new Date().toISOString();
-        changed = true;
-      } catch (e) { /* ignore unsupported constructors */ }
-    });
-    if (changed) persist();
-  }
-
-  function askNotify() {
-    if (typeof Notification === "undefined") {
-      flash("В этом браузере нет уведомлений без сервера. Скачай календарь.");
-      render();
-      return;
-    }
-    Notification.requestPermission().then(function () {
-      maybeNotify();
-      render();
-    }).catch(function () {
-      flash("Разрешение не дали. Календарь всё равно сработает.");
-      render();
-    });
-  }
-
-  function setText(selector, text) {
-    document.querySelectorAll(selector).forEach(function (node) { node.textContent = text; });
-  }
-
-  function breathPhase(elapsed) {
-    var pos = ((elapsed % 14) + 14) % 14;
-    if (pos < 4) return { cls: "in", label: "Вдох" };
-    if (pos < 8) return { cls: "hold", label: "Задержи" };
-    return { cls: "out", label: "Выдох" };
-  }
-
-  function tickSos() {
-    if (!sos || sos.mode !== "breath") return;
-    var left = Math.ceil((sos.endsAt - Date.now()) / 1000);
-    if (left <= 0) {
-      sos.mode = "cards";
-      sos.breathDone = true;
-      render();
-      return;
-    }
-    setText("#sos-left", String(left));
-    var phase = breathPhase(60 - left);
-    var orb = document.getElementById("orb");
-    if (orb) orb.className = "orb " + phase.cls;
-    setText("#breath-label", phase.label);
-  }
-
-  function tickClocks() {
-    if (!state.profile) return;
-    var now = Date.now();
-    var quitAt = state.ritual && state.ritual.quitAt;
-    var ms = quitAt ? L.quitElapsed(state, now) : 0;
-    var split = L.splitDuration(ms);
-    setText("[data-live='days']", String(split.days));
-    setText("[data-live='days-word']", L.plural(split.days, "день", "дня", "дней"));
-    setText("[data-live='hms']", L.formatHms(ms));
-    if (quitAt) {
-      setText("[data-live='mini']", split.days > 0 ? split.days + " д " + L.formatHms(ms) : L.formatHms(ms));
-      setText("[data-live='money']", L.formatMoney(L.moneySaved(state.profile, quitAt, now), state.profile.currency));
-      setText("[data-live='puffs']", L.formatCount(L.puffsAvoided(state.profile, quitAt, now)));
-      setText("[data-live='pods']", L.formatCount(L.podsAvoided(state.profile, quitAt, now)));
-      setText("[data-live='ml']", L.formatCount(L.mlAvoided(state.profile, quitAt, now)));
-    }
-    var countdown = document.querySelector("[data-live='countdown']");
-    if (countdown) countdown.textContent = "До полуночи " + L.formatCountdown(L.msUntilNextDay(new Date()));
-    tickSos();
-  }
-
-  function onField(el) {
-    var name = el.dataset.field;
-    var value = el.type === "checkbox" ? el.checked : el.value;
-    if (!state.profile && state.disclaimerAcceptedAt) {
-      var draft = ensureDraft();
-      var map = {
-        name: "name", age: "age", years: "years", puffsPerDay: "puffsPerDay", podsPerWeek: "podsPerWeek",
-        mlPerWeek: "mlPerWeek", unitsPerMonth: "unitsPerMonth", mlPerUnit: "mlPerUnit", costPerUnit: "costPerUnit", attempts: "attempts", attemptsNote: "attemptsNote", reason: "reason"
-      };
-      if (map[name]) {
-        draft[map[name]] = value;
-        if (name === "unitsPerMonth" || name === "mlPerUnit") {
-          var u = parseNum(draft.unitsPerMonth), v = parseNum(draft.mlPerUnit);
-          var perWeek = isFinite(u) && u > 0 ? u * 7 / 30.44 : 0;
-          draft.podsPerWeek = perWeek ? String(Math.round(perWeek * 100) / 100) : "";
-          draft.mlPerWeek = perWeek && isFinite(v) && v > 0 ? String(Math.round(perWeek * v * 10) / 10) : "";
-          draft.puffsPerDay = "0";
-        }
-        scheduleSave();
-        if (name === "podsPerWeek" || name === "costPerUnit") refreshWeekHint();
-        return;
-      }
-    }
-    if (name === "disclaimer") {
-      disclaimerChecked = !!value;
-      render();
-      return;
-    }
-    if (name === "lesson-journal") {
-      var rec = lessonRecord(Number(el.dataset.lesson));
-      rec.journal = String(value).slice(0, 2000);
-      if (rec.completedAt) upsertJournal("lesson-" + el.dataset.lesson, rec.journal);
-      scheduleSave();
-      return;
-    }
-    if (name === "ritual-when") { ritualForm.when = value; return; }
-    if (name === "daily-note") {
-      dailyNote = String(value).slice(0, 2000);
-      var todayNote = todayIso();
-      if (state.dailyTasks[todayNote]) {
-        state.dailyTasks[todayNote].note = dailyNote;
-        if (dailyNote.trim().length >= 8) upsertJournal("day-" + todayNote, dailyNote);
-        scheduleSave();
-      }
-      return;
-    }
-    if (name === "check-craving") {
-      if (checkDraft) checkDraft.craving = Number(value);
-      setText("#craving-val", String(value));
-      return;
-    }
-    if (name === "check-notes") { if (checkDraft) checkDraft.notes = value; return; }
-    if (name === "sos-craving") {
-      if (sos) sos.craving = Number(value);
-      setText("#craving-val", String(value));
-      return;
-    }
-    if (name === "sos-note") { if (sos) sos.note = value; return; }
-    if (name === "relapse-note") { relapseForm.note = value; return; }
-    if (name === "relapse-ok") { relapseForm.ok = !!value; return; }
-    if (name === "reset-text") { resetText = value; return; }
-    if (name === "rem-morning") { state.settings.reminders.morning = value; scheduleSave(); return; }
-    if (name === "rem-evening") { state.settings.reminders.evening = value; scheduleSave(); return; }
-    if (name === "rem-trigger") {
-      (state.settings.reminders.triggers || []).forEach(function (item) {
-        if (item.id === el.dataset.id) item.time = value;
-      });
-      scheduleSave();
-      return;
-    }
-    if (profileForm && name.indexOf("p-") === 0) {
-      var key = {
-        "p-name": "name", "p-age": "age", "p-years": "years", "p-puffs": "puffsPerDay", "p-pods": "podsPerWeek",
-        "p-ml": "mlPerWeek", "p-cost": "costPerUnit", "p-attempts": "attempts", "p-attemptsNote": "attemptsNote", "p-reason": "reason"
-      }[name];
-      if (key) profileForm[key] = value;
-    }
-  }
-
-  function toggleIn(list, id) {
-    var index = list.indexOf(id);
-    if (index >= 0) list.splice(index, 1);
-    else list.push(id);
-  }
-
-  function onClick(event) {
-    var button = event.target.closest("[data-action]");
-    if (!button || button.disabled) return;
-    var action = button.dataset.action;
-    if (action === "accept-disclaimer") {
-      if (!disclaimerChecked) return;
-      state.disclaimerAcceptedAt = new Date().toISOString();
-      persist();
-      render();
-      return;
-    }
-    if (action === "onboard-back") {
-      var draft = ensureDraft();
-      if (draft.step > 1) draft.step -= 1;
-      formError = "";
-      persist();
-      render();
-      return;
-    }
-    if (action === "set-gender") { ensureDraft().gender = button.dataset.id; persist(); render(); return; }
-    if (action === "set-dep") { ensureDraft().dependency = button.dataset.id; persist(); render(); return; }
-    if (action === "set-currency") { ensureDraft().currency = button.dataset.id; persist(); render(); return; }
-    if (action === "toggle-trigger") {
-      toggleIn(ensureDraft().triggers, button.dataset.id);
-      persist();
-      render();
-      return;
-    }
-    if (action === "set-gender-edit") { editForm().gender = button.dataset.id; render(); return; }
-    if (action === "set-dep-edit") { editForm().dependency = button.dataset.id; render(); return; }
-    if (action === "set-currency-edit") { editForm().currency = button.dataset.id; render(); return; }
-    if (action === "toggle-trigger-edit") { toggleIn(editForm().triggers, button.dataset.id); render(); return; }
-    if (action === "quiz") {
-      var id = Number(button.dataset.lesson);
-      var q = Number(button.dataset.q);
-      var i = Number(button.dataset.i);
-      var rec = lessonRecord(id);
-      if (rec.completedAt || rec.solved[q]) return;
-      var question = C.lessons[id - 1].quiz[q];
-      rec.picked[q] = i;
-      if (i === question.correct) rec.solved[q] = true;
-      else rec.wrong = (rec.wrong || 0) + 1;
-      preserveScroll = true;
-      persist();
-      render();
-      return;
-    }
-    if (action === "complete-lesson") { completeLesson(Number(button.dataset.id)); return; }
-    if (action === "ritual-check") {
-      ritualForm[button.dataset.key] = !ritualForm[button.dataset.key];
-      render();
-      return;
-    }
-    if (action === "disposed") {
-      state.ritual.disposed = button.dataset.kind === "soon" ? "soon" : "done";
-      state.ritual.disposedAt = new Date().toISOString();
-      persist();
-      flash(state.ritual.disposed === "done" ? "Крючок убран. Таймер уже идёт." : "Хорошо. На сегодня останется напоминание убрать запасы.");
-      go("/today");
-      return;
-    }
-    if (action === "daily-done") {
-      var today = todayIso();
-      if (!state.dailyTasks[today]) {
-        state.dailyTasks[today] = { doneAt: new Date().toISOString(), note: dailyNote.slice(0, 2000) };
-        grant("dailytask:" + today, 10);
-      } else {
-        state.dailyTasks[today].note = dailyNote.slice(0, 2000);
-      }
-      if (dailyNote.trim().length >= 8) upsertJournal("day-" + today, dailyNote);
-      persist();
-      flash("Практика дня отмечена.");
-      render();
-      return;
-    }
-    if (action === "set-mood") {
-      if (checkDraft) checkDraft.mood = Number(button.dataset.mood);
-      preserveScroll = true;
-      render();
-      return;
-    }
-    if (action === "sos-skip") {
-      ensureSos();
-      sos.mode = "cards";
-      sos.breathDone = false;
-      render();
-      return;
-    }
-    if (action === "sos-next") {
-      ensureSos();
-      sos.card = (sos.card + 1) % C.sosCards.length;
-      render();
-      return;
-    }
-    if (action === "sos-prev") {
-      ensureSos();
-      sos.card = (sos.card - 1 + C.sosCards.length) % C.sosCards.length;
-      render();
-      return;
-    }
-    if (action === "sos-log") { ensureSos(); sos.mode = "log"; render(); return; }
-    if (action === "sos-trigger") { ensureSos(); sos.trigger = button.dataset.id; render(); return; }
-    if (action === "save-sos") {
-      ensureSos();
-      var item = {
-        id: uid(),
-        at: new Date().toISOString(),
-        trigger: sos.trigger || "other",
-        craving: Number(sos.craving) || 0,
-        note: String(sos.note || "").slice(0, 2000),
-        breathDone: !!sos.breathDone
-      };
-      state.sos.push(item);
-      grant("sos:" + item.id, 8);
-      if (item.note.trim().length >= 8) upsertJournal("sos-" + item.id, item.note);
-      sos.mode = "done";
-      persist();
-      render();
-      return;
-    }
-    if (action === "toggle-early") {
-      state.settings.earlyUnlock = !state.settings.earlyUnlock;
-      persist();
-      flash(state.settings.earlyUnlock ? "Все уроки открыты. Для обычного пути выключи это." : "Снова один урок в календарный день.");
-      render();
-      return;
-    }
-    if (action === "export") { exportData(); return; }
-    if (action === "pick-import") {
-      var input = document.getElementById("import-file");
-      if (input) input.click();
-      return;
-    }
-    if (action === "download-ics") { downloadIcs(); return; }
-    if (action === "ask-notify") { askNotify(); return; }
-    if (action === "reset-ask") { resetArmed = true; formError = ""; render(); return; }
-    if (action === "reset-cancel") { resetArmed = false; resetText = ""; formError = ""; render(); return; }
-    if (action === "reset-confirm") {
-      if (String(resetText).trim().toUpperCase() !== "СБРОС") {
-        formError = "Чтобы стереть всё, введи слово СБРОС.";
-        render();
-        return;
-      }
-      state = Store.empty();
-      profileForm = null;
-      sos = null;
-      resetArmed = false;
-      resetText = "";
-      disclaimerChecked = false;
-      persist();
+      toast("Копия загружена ✓");
+      ui.lastKey = "";
       location.hash = "#/today";
       render();
+    }).catch(function () { toast("Не получилось прочитать файл"); });
+  }
+
+  /* ---------------- events ---------------- */
+  function rerender() { render(); }
+  function onClick(e) {
+    var el = e.target.closest("[data-action]");
+    if (!el) return;
+    var a = el.dataset.action;
+    var v = el.dataset.value;
+    var d = state.draft;
+    if (a === "modal-bg") { if (e.target === el) { ui.modal = null; renderModal(); } return; }
+    if (a === "modal-close") { ui.modal = null; renderModal(); return; }
+    if (a === "leave-lesson") { stopSpeech(); return; }
+    e.preventDefault();
+    /* onboarding */
+    if (a === "ob-next") { onboardNext(); return; }
+    if (a === "ob-back") { if (d && d.step > 1) { d.step--; ui.err = ""; Store.save(state); ui.dir = "back"; render(); } return; }
+    if (a === "ob-gender") { d.gender = v; Store.save(state); buzz(10); rerender(); return; }
+    if (a === "ob-type") { d.vapeType = v; Store.save(state); buzz(10); rerender(); return; }
+    if (a === "ob-years") { d.yearsRange = v; Store.save(state); buzz(10); rerender(); return; }
+    if (a === "ob-units") { d.unitsRange = v; d.units = L.UNIT_RANGES.filter(function (u) { return u.id === v; })[0].value; Store.save(state); buzz(10); rerender(); return; }
+    if (a === "ob-units-step") {
+      d.units = Math.max(1, Math.min(60, (d.units || 1) + Number(v)));
+      d.unitsRange = d.units <= 2 ? "1-2" : d.units <= 5 ? "3-5" : d.units <= 10 ? "6-10" : "10+";
+      Store.save(state); buzz(8); rerender(); return;
     }
-  }
-
-  function onSubmit(event) {
-    var form = event.target.closest("[data-form]");
-    if (!form) return;
-    event.preventDefault();
-    var kind = form.dataset.form;
-    if (kind === "onboard") onboardNext();
-    if (kind === "checkin") saveCheckin();
-    if (kind === "profile") saveProfile();
-    if (kind === "ritual") confirmRitual();
-    if (kind === "relapse") confirmRelapse();
-  }
-
-  function registerSW() {
-    if (!("serviceWorker" in navigator)) return;
-    navigator.serviceWorker.register("./sw.js").catch(function () {});
-  }
-
-  document.addEventListener("visibilitychange", function () {
-    if (document.hidden) persist();
-    else {
-      maybeNotify();
-      if (state.profile) render();
-    }
-  });
-  window.addEventListener("pagehide", function () { persist(); });
-  window.addEventListener("hashchange", render);
-  app.addEventListener("click", onClick);
-  app.addEventListener("input", function (event) {
-    if (event.target && event.target.dataset && event.target.dataset.field) onField(event.target);
-  });
-  app.addEventListener("change", function (event) {
-    var target = event.target;
-    if (target && target.id === "import-file") {
-      importFile(target.files && target.files[0]);
-      target.value = "";
+    if (a === "ob-ml") { d.ml = v === "unknown" ? "unknown" : Number(v); Store.save(state); buzz(10); rerender(); return; }
+    if (a === "ob-price-unknown") { d.priceUnknown = !d.priceUnknown; Store.save(state); buzz(10); rerender(); return; }
+    if (a === "ob-trigger") {
+      var i = d.triggers.indexOf(v);
+      if (i >= 0) d.triggers.splice(i, 1); else d.triggers.push(v);
+      Store.save(state); buzz(10); rerender();
+      if (v === "custom" && i < 0) { var ci = app.querySelector('[data-field="ob.customTrigger"]'); if (ci) ci.focus(); }
       return;
     }
-    if (target && target.dataset && target.dataset.field) onField(target);
-  });
-  app.addEventListener("submit", onSubmit);
-
-  var merged = L.mergeBadges(state.badges, L.earnedBadgeIds(state, Date.now()));
-  if (merged.join(",") !== (state.badges || []).join(",")) {
-    state.badges = merged;
-    Store.save(state);
-  }
-  setInterval(tickClocks, 1000);
-  setInterval(function () {
-    var before = (state.badges || []).join(",");
-    var next = L.mergeBadges(state.badges, L.earnedBadgeIds(state, Date.now()));
-    if (next.join(",") !== before) {
-      state.badges = next;
-      Store.save(state);
-      var host = document.getElementById("badge-grid");
-      if (host) host.innerHTML = badgesHtml();
+    if (a === "ob-reason") { d.reason = v; Store.save(state); buzz(10); rerender(); return; }
+    /* home */
+    if (a === "note-open") {
+      var rec = state.dailyTasks[todayIso()];
+      ui.noteText = rec ? rec.note : "";
+      ui.modal = { type: "note" }; renderModal(); return;
     }
-    maybeNotify();
-  }, 30000);
-  registerSW();
-  if (!location.hash) location.hash = "#/today";
+    if (a === "note-save") {
+      var txt = String((document.getElementById("note-text") || {}).value || "").trim();
+      var day = todayIso();
+      state.dailyTasks[day] = { doneAt: state.dailyTasks[day] ? state.dailyTasks[day].doneAt : null, note: txt };
+      state.journal = state.journal.filter(function (j) { return !(j.date === day && j.source === "note"); });
+      if (txt) state.journal.push({ id: uid(), at: new Date().toISOString(), date: day, source: "note", text: txt });
+      persist();
+      ui.modal = null; renderModal(); render();
+      toast(txt ? "Заметка сохранена ✏️" : "Заметка удалена");
+      return;
+    }
+    if (a === "mood") {
+      var today = todayIso();
+      var ex = state.checkins.filter(function (c) { return c.date === today && c.slot === "day"; })[0];
+      if (ex) { ex.mood = Number(v); ex.at = new Date().toISOString(); }
+      else state.checkins.push({ date: today, slot: "day", mood: Number(v), craving: 0, notes: "", at: new Date().toISOString() });
+      var got = grant("mood:" + today, 5);
+      var fresh = persist();
+      buzz(15);
+      render();
+      var face = app.querySelector(".mood.on");
+      if (face && !reduceMotion) { face.style.animation = "none"; void face.offsetWidth; face.style.animation = ""; }
+      toast(got ? "Отмечено! +5 XP" : "Отмечено ✓", got ? "xp" : "");
+      announceBadges(fresh);
+      return;
+    }
+    if (a === "disposed") {
+      state.ritual.disposed = "done"; state.ritual.disposedAt = new Date().toISOString();
+      persist(); celebrate("Отлично! Путь назад закрыт ✨"); render(); return;
+    }
+    if (a === "dispose-ics") { disposeIcs(); return; }
+    if (a === "locked") { toast("🔒 " + v); buzz(20); return; }
+    /* lesson */
+    if (a === "deck-next") { deckNext(); return; }
+    if (a === "deck-prev") {
+      var kind = app.querySelector(".deck").dataset.deck;
+      setDeckIdx((kind === "lesson" ? ui.lesson.idx : ui.sos.pIdx) - 1);
+      if (ui.speaking) speakCurrent();
+      return;
+    }
+    if (a === "listen") {
+      if (ui.speaking) { stopSpeech(); updateListenBtn(); }
+      else speakCurrent();
+      return;
+    }
+    if (a === "answer") { answer(Number(v)); return; }
+    if (a === "quiz-next") { quizNext(); return; }
+    /* ritual */
+    if (a === "rit-next") { ui.ritual.step++; ui.lastKey = ""; ui.dir = "fwd"; buzz(15); render(); return; }
+    if (a === "rit-puff") { ui.ritual.puffAt = new Date(); ui.ritual.step = 3; ui.lastKey = ""; ui.dir = "fwd"; buzz(20); render(); return; }
+    if (a === "rit-dispose") { ritualFinish(v); return; }
+    if (a === "rit-time-edit") { ui.ritual.editing = true; render(); return; }
+    if (a === "rit-time-save") {
+      var inp = document.getElementById("quit-time");
+      var dt = inp && inp.value ? new Date(inp.value) : null;
+      if (!dt || !isFinite(dt.getTime()) || dt.getTime() > Date.now() + 60000) { toast("Время не может быть в будущем"); return; }
+      state.ritual.quitAt = dt.toISOString();
+      var reached = L.reachedMilestones(elapsed()).map(function (m) { return m.id; });
+      state.celebrated = state.celebrated.filter(function (id) { return reached.indexOf(id) >= 0; });
+      persist();
+      ui.ritual.editing = false; render(); toast("Время обновлено ✓");
+      return;
+    }
+    /* sos */
+    if (a === "sos-breathe") { ui.sos.step = 2; ui.lastKey = ""; ui.dir = "fwd"; render(); return; }
+    if (a === "sos-skip") { stopBreath(); stopSpeech(); ui.sos.step = 3; ui.lastKey = ""; ui.dir = "fwd"; render(); return; }
+    if (a === "sos-voice") {
+      state.settings.voice = !state.settings.voice; Store.save(state);
+      el.classList.toggle("on", state.settings.voice);
+      el.textContent = state.settings.voice ? "🔊 Голос включён" : "🔈 Голос";
+      if (!state.settings.voice) { try { window.speechSynthesis.cancel(); } catch (x) {} }
+      return;
+    }
+    if (a === "sos-trigger") { ui.sos.trigger = ui.sos.trigger === v ? "" : v; buzz(10); render(); return; }
+    if (a === "sos-level") { ui.sos.craving = Number(v); buzz(10); render(); return; }
+    if (a === "sos-save") { sosFinish(true); return; }
+    if (a === "sos-skiplog") { sosFinish(false); return; }
+    /* profile */
+    if (a === "pf-gender") { ui.profileForm.gender = v; render(); return; }
+    if (a === "pf-type") { ui.profileForm.vapeType = v; render(); return; }
+    if (a === "pf-units") { ui.profileForm.units = Math.max(1, Math.min(60, Math.round(ui.profileForm.units) + Number(v))); render(); return; }
+    if (a === "pf-ml") { ui.profileForm.ml = v === "unknown" ? "unknown" : Number(v); render(); return; }
+    if (a === "pf-price-unknown") { ui.profileForm.priceUnknown = !ui.profileForm.priceUnknown; render(); return; }
+    if (a === "pf-save") { saveProfile(); return; }
+    /* other */
+    if (a === "relapse") { doRelapse(v); return; }
+    if (a === "about-tab") { ui.aboutTab = v; render(); return; }
+    if (a === "download-ics") { downloadIcs(); return; }
+    if (a === "export") { exportData(); return; }
+    if (a === "pick-import") { var f = document.getElementById("import-file"); if (f) f.click(); return; }
+    if (a === "reset-ask") { ui.resetArmed = true; render(); return; }
+    if (a === "reset-cancel") { ui.resetArmed = false; render(); return; }
+    if (a === "reset-confirm") {
+      state = Store.empty(); ui.resetArmed = false; Store.save(state);
+      ui.lastKey = ""; location.hash = "#/today"; render(); return;
+    }
+  }
+  function onField(el) {
+    var f = el.dataset.field;
+    var v = el.value;
+    if (f.indexOf("ob.") === 0) {
+      var key = f.slice(3);
+      state.draft[key] = v;
+      Store.save(state);
+      if (key === "price" || key === "currency") {
+        var h = document.getElementById("usage-hint");
+        if (h) h.innerHTML = usageHint(draftProfile(state.draft));
+      }
+      if (ui.err) { ui.err = ""; var er = document.getElementById("ob-err"); if (er) er.textContent = ""; }
+      return;
+    }
+    if (f.indexOf("pf.") === 0) { editForm()[f.slice(3)] = v; return; }
+    if (f === "sos.note") { ui.sos.note = v; return; }
+    if (f.indexOf("rem.") === 0) { if (L.validTime(v)) { state.settings.reminders[f.slice(4)] = v; Store.save(state); } return; }
+    if (f === "look") {
+      ui.lookIdx = Math.max(0, Math.min(3, Number(v) || 0));
+      var host = document.getElementById("look");
+      if (host) {
+        host.innerHTML = lookHtml();
+        var rg = host.querySelector("input[type=range]");
+        if (rg && el.type === "range" && document.activeElement !== rg) { try { rg.focus({ preventScroll: true }); } catch (x) {} }
+      }
+      buzz(8);
+    }
+  }
+
+  document.addEventListener("click", onClick);
+  app.addEventListener("input", function (e) {
+    var tg = e.target;
+    if (tg && tg.dataset && tg.dataset.field && tg.dataset.field !== "look") onField(tg);
+  });
+  app.addEventListener("change", function (e) {
+    var tg = e.target;
+    if (tg && tg.id === "import-file") { importFile(tg.files && tg.files[0]); tg.value = ""; return; }
+    if (tg && tg.dataset && tg.dataset.field) onField(tg);
+  });
+  app.addEventListener("keydown", function (e) {
+    if (e.key === "Enter" && e.target && e.target.tagName === "INPUT" && e.target.dataset.field && e.target.dataset.field.indexOf("ob.") === 0) {
+      e.preventDefault(); onboardNext();
+    }
+  });
+  window.addEventListener("hashchange", render);
+  document.addEventListener("visibilitychange", function () {
+    if (document.hidden) { Store.save(state); stopSpeech(); }
+    else if (state.profile && !document.querySelector("input:focus, textarea:focus")) { ui.lastKey = ui.lastKey; render(); }
+  });
+  window.addEventListener("pagehide", function () { Store.save(state); });
+
+  /* init */
+  var fresh0 = L.mergeBadges(state.badges, L.earnedBadgeIds(state, Date.now()));
+  if (fresh0.join(",") !== (state.badges || []).join(",")) { state.badges = fresh0; }
+  Store.save(state);
+  setInterval(tick, 1000);
+  if ("serviceWorker" in navigator) navigator.serviceWorker.register("./sw.js").catch(function () {});
+  if (!location.hash) history.replaceState(null, "", "#/today");
   render();
-  maybeNotify();
 })();

@@ -1,144 +1,90 @@
-/* Rules: dates, money, levels, badges, calendar file. No DOM. */
+/* Rules: dates, money (per month), levels, badges, calendar files. No DOM. */
 (function () {
   var CURRENCIES = {
     BYN: { id: "BYN", label: "BYN", symbol: "Br", position: "after" },
-    RUB: { id: "RUB", label: "₽", symbol: "₽", position: "after" },
-    USD: { id: "USD", label: "$", symbol: "$", position: "before" },
-    EUR: { id: "EUR", label: "€", symbol: "€", position: "before" },
-    PLN: { id: "PLN", label: "zł", symbol: "zł", position: "after" },
-    KZT: { id: "KZT", label: "₸", symbol: "₸", position: "after" }
+    RUB: { id: "RUB", label: "₽ RUB", symbol: "₽", position: "after" },
+    UAH: { id: "UAH", label: "₴ UAH", symbol: "₴", position: "after" },
+    KZT: { id: "KZT", label: "₸ KZT", symbol: "₸", position: "after" },
+    PLN: { id: "PLN", label: "zł PLN", symbol: "zł", position: "after" },
+    EUR: { id: "EUR", label: "€ EUR", symbol: "€", position: "before" },
+    USD: { id: "USD", label: "$ USD", symbol: "$", position: "before" }
   };
 
   var TRIGGERS = [
-    { id: "morning", label: "Утро" },
-    { id: "after_meal", label: "После еды" },
-    { id: "stress", label: "Стресс" },
-    { id: "boredom", label: "Скука" },
-    { id: "coffee", label: "Кофе" },
-    { id: "alcohol", label: "Алкоголь" },
-    { id: "work", label: "Работа / фокус" },
-    { id: "driving", label: "За рулём" },
-    { id: "company", label: "Компания" }
+    { id: "wake", label: "Сразу после пробуждения", icon: "🌅" },
+    { id: "coffee", label: "С кофе", icon: "☕" },
+    { id: "after_meal", label: "После еды", icon: "🍽️" },
+    { id: "stress", label: "Когда нервничаю", icon: "😬" },
+    { id: "boredom", label: "Когда скучно", icon: "🥱" },
+    { id: "work", label: "За работой", icon: "💻" },
+    { id: "driving", label: "За рулём", icon: "🚗" },
+    { id: "company", label: "С друзьями", icon: "🧑‍🤝‍🧑" },
+    { id: "alcohol", label: "Когда выпиваю", icon: "🍷" },
+    { id: "before_sleep", label: "Перед сном", icon: "🌙" }
   ];
 
-  var TRIGGER_DEFAULT_TIME = {
-    morning: "08:00",
-    after_meal: "13:30",
-    stress: "16:30",
-    boredom: "19:30",
-    coffee: "09:30",
-    alcohol: "20:30",
-    work: "11:00",
-    driving: "18:00",
-    company: "20:00"
-  };
-
-  var GENDERS = [
-    { id: "male", label: "Мужской" },
-    { id: "female", label: "Женский" },
-    { id: "other", label: "Другой" },
-    { id: "skip", label: "Не указывать" }
+  var VAPE_TYPES = [
+    { id: "pod", label: "Под с жидкостью", icon: "💧", unit: ["флакон", "флакона", "флаконов"], ask: "Сколько флаконов жидкости в месяц?", mlAsk: "Сколько мл во флаконе?" },
+    { id: "cart", label: "Под с картриджами", icon: "🔋", unit: ["картридж", "картриджа", "картриджей"], ask: "Сколько картриджей в месяц?", mlAsk: "Сколько мл в картридже?" },
+    { id: "disposable", label: "Одноразки", icon: "🧃", unit: ["одноразка", "одноразки", "одноразок"], ask: "Сколько одноразок в месяц?", mlAsk: "Сколько мл в одноразке?" }
   ];
 
-  var DEPS = [
-    { id: "vape", label: "Вейп" },
-    { id: "cigarettes", label: "Сигареты" },
-    { id: "both", label: "И то и другое" }
+  var YEARS = [
+    { id: "lt1", label: "До года", years: 0.5 },
+    { id: "1-3", label: "1–3 года", years: 2 },
+    { id: "3-5", label: "3–5 лет", years: 4 },
+    { id: "5+", label: "Больше 5 лет", years: 6 }
   ];
 
-  var PHASES = {
-    early: { title: "Дни 1–3", subtitle: "Маленький монстр без корма" },
-    middle: { title: "Дни 4–21", subtitle: "Новая колея" },
-    late: { title: "Дни 22–90", subtitle: "Свобода становится обычной" },
-    free: { title: "После 90 дней", subtitle: "Просто жизнь" }
-  };
+  var UNIT_RANGES = [
+    { id: "1-2", label: "1–2", value: 2 },
+    { id: "3-5", label: "3–5", value: 4 },
+    { id: "6-10", label: "6–10", value: 8 },
+    { id: "10+", label: "Больше 10", value: 12 }
+  ];
 
+  var ML_OPTIONS = [2, 10, 30, 60];
+  var MONTH_DAYS = 30.44;
   var HOUR = 3600000;
+  var DAY = 86400000;
 
   var BADGES = [
-    {
-      id: "lesson-1",
-      name: "Первый урок",
-      desc: "Ты начал смотреть на ловушку",
-      when: function (s) { return !!(lessonRec(s, 1) && lessonRec(s, 1).completedAt); }
-    },
-    {
-      id: "lessons-all",
-      name: "Все семь",
-      desc: "Подготовка пройдена",
-      when: function (s) {
-        for (var i = 1; i <= 7; i++) {
-          if (!lessonRec(s, i) || !lessonRec(s, i).completedAt) return false;
-        }
-        return true;
-      }
-    },
-    {
-      id: "ritual",
-      name: "Последняя затяжка",
-      desc: "Ритуал состоялся",
-      when: function (s) { return !!(s.ritual && s.ritual.quitAt); }
-    },
-    {
-      id: "h24",
-      name: "24 часа",
-      desc: "Сутки текущей свободы",
-      when: function (s, now) { return quitElapsed(s, now) >= 24 * HOUR; }
-    },
-    {
-      id: "d3",
-      name: "3 дня",
-      desc: "Трое суток без корма",
-      when: function (s, now) { return quitElapsed(s, now) >= 72 * HOUR; }
-    },
-    {
-      id: "w1",
-      name: "Неделя",
-      desc: "Семь суток текущей свободы",
-      when: function (s, now) { return quitElapsed(s, now) >= 7 * 24 * HOUR; }
-    },
-    {
-      id: "w3",
-      name: "3 недели",
-      desc: "Двадцать один день",
-      when: function (s, now) { return quitElapsed(s, now) >= 21 * 24 * HOUR; }
-    },
-    {
-      id: "m1",
-      name: "Месяц",
-      desc: "Около тридцати суток",
-      when: function (s, now) { return quitElapsed(s, now) >= 30 * 24 * HOUR; }
-    },
-    {
-      id: "m3",
-      name: "3 месяца",
-      desc: "Около девяноста суток",
-      when: function (s, now) { return quitElapsed(s, now) >= 90 * 24 * HOUR; }
-    },
-    {
-      id: "sos10",
-      name: "10 волн",
-      desc: "Десять тяг встречены и записаны",
-      when: function (s) { return (s.sos || []).length >= 10; }
-    },
-    {
-      id: "journal3",
-      name: "Дневник: 3 дня",
-      desc: "Три дня заметок подряд",
-      when: function (s, now) { return journalStreak(s, now) >= 3; }
-    },
-    {
-      id: "journal7",
-      name: "Дневник: 7 дней",
-      desc: "Неделя заметок подряд",
-      when: function (s, now) { return journalStreak(s, now) >= 7; }
-    }
+    { id: "lesson-1", icon: "🌱", name: "Первый урок", desc: "Путь начат",
+      when: function (s) { return lessonDone(s, 1); } },
+    { id: "lessons-all", icon: "📚", name: "Все 7 уроков", desc: "Подготовка пройдена",
+      when: function (s) { for (var i = 1; i <= 7; i++) { if (!lessonDone(s, i)) return false; } return true; } },
+    { id: "ritual", icon: "🕊️", name: "Первый день", desc: "Ритуал пройден",
+      when: function (s) { return !!(s.ritual && s.ritual.quitAt); } },
+    { id: "sos1", icon: "🌊", name: "{Пережил|Пережила} первую волну", desc: "SOS пройден",
+      when: function (s) { return (s.sos || []).length >= 1; } },
+    { id: "h24", icon: "⏰", name: "24 часа", desc: "Сутки свободы",
+      when: function (s, now) { return quitElapsed(s, now) >= 24 * HOUR; } },
+    { id: "d3", icon: "🌤️", name: "3 дня", desc: "Никотин почти ушёл",
+      when: function (s, now) { return quitElapsed(s, now) >= 72 * HOUR; } },
+    { id: "w1", icon: "⭐", name: "Неделя", desc: "7 дней свободы",
+      when: function (s, now) { return quitElapsed(s, now) >= 7 * DAY; } },
+    { id: "w3", icon: "🌈", name: "3 недели", desc: "21 день свободы",
+      when: function (s, now) { return quitElapsed(s, now) >= 21 * DAY; } },
+    { id: "m1", icon: "🏅", name: "Месяц", desc: "30 дней свободы",
+      when: function (s, now) { return quitElapsed(s, now) >= 30 * DAY; } },
+    { id: "m3", icon: "🏆", name: "3 месяца", desc: "90 дней свободы",
+      when: function (s, now) { return quitElapsed(s, now) >= 90 * DAY; } },
+    { id: "sos10", icon: "🏄", name: "10 волн", desc: "10 раз SOS",
+      when: function (s) { return (s.sos || []).length >= 10; } },
+    { id: "mood7", icon: "😊", name: "7 отметок", desc: "Настроение 7 дней",
+      when: function (s) { return moodDays(s) >= 7; } }
   ];
 
-  function lessonRec(state, id) {
+  function lessonDone(state, id) {
     var lessons = state.prep && state.prep.lessons;
-    if (!lessons) return null;
-    return lessons[String(id)] || null;
+    var rec = lessons && lessons[String(id)];
+    return !!(rec && rec.completedAt);
+  }
+
+  function moodDays(state) {
+    var set = {};
+    (state.checkins || []).forEach(function (c) { if (c && c.date) set[c.date] = 1; });
+    return Object.keys(set).length;
   }
 
   function quitElapsed(state, now) {
@@ -149,131 +95,89 @@
     return Math.max(0, now - t);
   }
 
-  function localDate(date) {
-    var y = date.getFullYear();
-    var m = String(date.getMonth() + 1).padStart(2, "0");
-    var d = String(date.getDate()).padStart(2, "0");
-    return y + "-" + m + "-" + d;
-  }
+  function pad(n) { return String(n).padStart(2, "0"); }
 
+  function localDate(date) {
+    return date.getFullYear() + "-" + pad(date.getMonth() + 1) + "-" + pad(date.getDate());
+  }
   function parseLocalDate(iso) {
     var parts = String(iso || "").split("-").map(Number);
     return new Date(parts[0], (parts[1] || 1) - 1, parts[2] || 1);
   }
-
   function addDays(iso, n) {
     var dt = parseLocalDate(iso);
     dt.setDate(dt.getDate() + n);
     return localDate(dt);
   }
-
   function dayDiff(fromIso, toIso) {
-    var a = parseLocalDate(fromIso).getTime();
-    var b = parseLocalDate(toIso).getTime();
-    return Math.round((b - a) / 86400000);
+    return Math.round((parseLocalDate(toIso).getTime() - parseLocalDate(fromIso).getTime()) / DAY);
   }
-
   function lessonUnlockDate(startedOn, n) {
     if (!startedOn) return null;
     return addDays(startedOn, n - 1);
   }
-
   function lessonAvailable(state, n, todayIso) {
     if (state.settings && state.settings.earlyUnlock) return true;
     var started = state.prep && state.prep.startedOn;
     if (!started) return false;
-    var unlock = lessonUnlockDate(started, n);
-    return todayIso >= unlock;
+    return todayIso >= lessonUnlockDate(started, n);
   }
 
-  function weeklyCost(profile) {
-    if (!profile) return 0;
-    return (Number(profile.podsPerWeek) || 0) * (Number(profile.costPerUnit) || 0);
+  /* ---- usage per month ---- */
+  function monthlyCost(p) {
+    if (!p || p.priceUnknown) return 0;
+    return (Number(p.unitsPerMonth) || 0) * (Number(p.costPerUnit) || 0);
   }
-
-  function moneySaved(profile, quitAt, now) {
-    if (!quitAt || !profile) return 0;
+  function monthlyMl(p) {
+    if (!p) return 0;
+    return (Number(p.unitsPerMonth) || 0) * (Number(p.mlPerUnit) || 0);
+  }
+  function monthsSince(quitAt, now) {
+    if (!quitAt) return 0;
     var ms = Math.max(0, now - new Date(quitAt).getTime());
     if (!isFinite(ms)) return 0;
-    return weeklyCost(profile) * (ms / (7 * 86400000));
+    return ms / (MONTH_DAYS * DAY);
+  }
+  function moneySaved(p, quitAt, now) { return monthlyCost(p) * monthsSince(quitAt, now); }
+  function unitsAvoided(p, quitAt, now) { return (Number(p && p.unitsPerMonth) || 0) * monthsSince(quitAt, now); }
+  function mlAvoided(p, quitAt, now) { return monthlyMl(p) * monthsSince(quitAt, now); }
+
+  function vapeType(id) {
+    for (var i = 0; i < VAPE_TYPES.length; i++) if (VAPE_TYPES[i].id === id) return VAPE_TYPES[i];
+    return VAPE_TYPES[0];
+  }
+  function unitWord(typeId, n) {
+    var u = vapeType(typeId).unit;
+    var v = Math.abs(Number(n) || 0);
+    if (Math.abs(v - Math.round(v)) > 0.05) return u[1];
+    return plural(Math.round(v), u[0], u[1], u[2]);
   }
 
-  function puffsAvoided(profile, quitAt, now) {
-    if (!quitAt || !profile) return 0;
-    var ms = Math.max(0, now - new Date(quitAt).getTime());
-    return (Number(profile.puffsPerDay) || 0) * (ms / 86400000);
-  }
-
-  function podsAvoided(profile, quitAt, now) {
-    if (!quitAt || !profile) return 0;
-    var ms = Math.max(0, now - new Date(quitAt).getTime());
-    return (Number(profile.podsPerWeek) || 0) * (ms / (7 * 86400000));
-  }
-
-  function mlAvoided(profile, quitAt, now) {
-    if (!quitAt || !profile) return 0;
-    var ms = Math.max(0, now - new Date(quitAt).getTime());
-    return (Number(profile.mlPerWeek) || 0) * (ms / (7 * 86400000));
-  }
-
-  function calendarDayNumber(quitAt, now) {
-    if (!quitAt) return 0;
-    var q = localDate(new Date(quitAt));
-    var n = localDate(new Date(now));
-    return dayDiff(q, n) + 1;
-  }
-
-  function phaseForDay(day) {
-    if (day <= 3) return "early";
-    if (day <= 21) return "middle";
-    if (day <= 90) return "late";
-    return "free";
-  }
-
-  function tipForDay(tips, day) {
-    var d = Math.max(1, day || 1);
-    var tip;
-    var phase;
-    if (d <= 3) {
-      tip = tips.early[d - 1];
-      phase = "early";
-    } else if (d <= 21) {
-      tip = tips.middle[d - 4];
-      phase = "middle";
-    } else {
-      tip = tips.late[(d - 22) % tips.late.length];
-      phase = d <= 90 ? "late" : "free";
-    }
-    return {
-      title: tip.title,
-      text: tip.text,
-      task: tip.task,
-      day: d,
-      phase: phase
-    };
+  function detectCurrency() {
+    var tz = "";
+    var loc = "";
+    try { tz = Intl.DateTimeFormat().resolvedOptions().timeZone || ""; } catch (e) {}
+    try { loc = (navigator.languages && navigator.languages[0]) || navigator.language || ""; } catch (e) {}
+    if (/Minsk/.test(tz) || /-BY$/i.test(loc) || /^be/i.test(loc)) return "BYN";
+    if (/Kiev|Kyiv|Zaporozhye|Uzhgorod/.test(tz) || /-UA$/i.test(loc) || /^uk/i.test(loc)) return "UAH";
+    if (/Almaty|Astana|Aqtobe|Aqtau|Atyrau|Oral|Qyzylorda|Qostanay/.test(tz) || /-KZ$/i.test(loc) || /^kk/i.test(loc)) return "KZT";
+    if (/Warsaw/.test(tz) || /-PL$/i.test(loc)) return "PLN";
+    if (/Moscow|Kaliningrad|Samara|Volgograd|Saratov|Ulyanovsk|Astrakhan|Kirov|Yekaterinburg|Omsk|Novosibirsk|Barnaul|Tomsk|Novokuznetsk|Krasnoyarsk|Irkutsk|Chita|Yakutsk|Vladivostok|Magadan|Sakhalin|Kamchatka|Anadyr|Simferopol/.test(tz) || /-RU$/i.test(loc)) return "RUB";
+    if (/^Europe\/(Berlin|Paris|Madrid|Rome|Vienna|Amsterdam|Brussels|Lisbon|Dublin|Helsinki|Athens|Vilnius|Riga|Tallinn|Bratislava|Ljubljana|Luxembourg|Malta|Zagreb|Monaco)/.test(tz)) return "EUR";
+    if (/^ru/i.test(loc)) return "RUB";
+    return "USD";
   }
 
   function levelForXp(xp) {
-    var levels = (window.CONTENT && window.CONTENT.levels) || [];
+    var levels = (window.CONTENT && window.CONTENT.levels) || [{ name: "Росток", min: 0 }];
     var index = 0;
     var value = Number(xp) || 0;
-    for (var i = 0; i < levels.length; i++) {
-      if (value >= levels[i].min) index = i;
-    }
-    var current = levels[index] || { name: "Искатель", min: 0 };
+    for (var i = 0; i < levels.length; i++) if (value >= levels[i].min) index = i;
+    var current = levels[index];
     var next = levels[index + 1] || null;
     var ratio = 1;
-    if (next) {
-      var span = Math.max(1, next.min - current.min);
-      ratio = Math.max(0, Math.min(1, (value - current.min) / span));
-    }
-    return {
-      index: index + 1,
-      total: levels.length || 7,
-      current: current,
-      next: next,
-      ratio: ratio
-    };
+    if (next) ratio = Math.max(0, Math.min(1, (value - current.min) / Math.max(1, next.min - current.min)));
+    return { index: index + 1, total: levels.length, current: current, next: next, ratio: ratio };
   }
 
   function plural(n, one, few, many) {
@@ -285,318 +189,122 @@
     return many;
   }
 
-  function formatMoney(amount, currency) {
+  function formatMoney(amount, currency, decimals) {
     var cur = CURRENCIES[currency] || CURRENCIES.BYN;
-    var num = new Intl.NumberFormat("ru-RU", {
-      minimumFractionDigits: 2,
-      maximumFractionDigits: 2
-    }).format(Number(amount) || 0);
+    var d = decimals == null ? (Math.abs(amount) >= 100 ? 0 : 2) : decimals;
+    var num = new Intl.NumberFormat("ru-RU", { minimumFractionDigits: d, maximumFractionDigits: d }).format(Number(amount) || 0);
     if (cur.position === "before") return cur.symbol + num;
     return num + "\u00a0" + cur.symbol;
   }
-
-  function formatCount(n) {
-    return new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 1 }).format(Number(n) || 0);
+  function formatCount(n, digits) {
+    return new Intl.NumberFormat("ru-RU", { maximumFractionDigits: digits == null ? 1 : digits }).format(Number(n) || 0);
   }
-
   function splitDuration(ms) {
     var s = Math.floor(Math.max(0, ms) / 1000);
-    return {
-      days: Math.floor(s / 86400),
-      hours: Math.floor((s % 86400) / 3600),
-      mins: Math.floor((s % 3600) / 60),
-      secs: s % 60
-    };
+    return { days: Math.floor(s / 86400), hours: Math.floor((s % 86400) / 3600), mins: Math.floor((s % 3600) / 60), secs: s % 60 };
   }
-
-  function pad(n) { return String(n).padStart(2, "0"); }
-
   function formatHms(ms) {
     var t = splitDuration(ms);
     return pad(t.hours) + ":" + pad(t.mins) + ":" + pad(t.secs);
   }
 
-  function consecutiveStreak(dateSet, todayIso) {
-    var cursor = todayIso;
-    if (!dateSet.has(cursor)) {
-      cursor = addDays(cursor, -1);
-      if (!dateSet.has(cursor)) return 0;
-    }
-    var n = 0;
-    while (dateSet.has(cursor)) {
-      n += 1;
-      cursor = addDays(cursor, -1);
-    }
-    return n;
-  }
-
-  function collectJournalDates(state) {
-    var set = new Set();
-    (state.journal || []).forEach(function (entry) {
-      if (entry && entry.date && entry.text && String(entry.text).trim().length >= 8) {
-        set.add(entry.date);
+  function nextMilestone(elapsedMs) {
+    var list = (window.CONTENT && window.CONTENT.milestones) || [];
+    var prevH = 0;
+    for (var i = 0; i < list.length; i++) {
+      if (elapsedMs < list[i].hours * HOUR) {
+        return { item: list[i], prevHours: prevH, ratio: (elapsedMs - prevH * HOUR) / ((list[i].hours - prevH) * HOUR) };
       }
-    });
-    return set;
+      prevH = list[i].hours;
+    }
+    return null;
   }
-
-  function collectCheckinDates(state) {
-    var set = new Set();
-    (state.checkins || []).forEach(function (entry) {
-      if (entry && entry.date) set.add(entry.date);
-    });
-    return set;
-  }
-
-  function journalStreak(state, now) {
-    return consecutiveStreak(collectJournalDates(state), localDate(new Date(now)));
-  }
-
-  function checkinStreak(state, now) {
-    return consecutiveStreak(collectCheckinDates(state), localDate(new Date(now)));
+  function reachedMilestones(elapsedMs) {
+    var list = (window.CONTENT && window.CONTENT.milestones) || [];
+    return list.filter(function (m) { return elapsedMs >= m.hours * HOUR; });
   }
 
   function earnedBadgeIds(state, now) {
-    return BADGES.filter(function (badge) {
-      try { return !!badge.when(state, now); }
-      catch (e) { return false; }
-    }).map(function (badge) { return badge.id; });
+    return BADGES.filter(function (b) { try { return !!b.when(state, now); } catch (e) { return false; } }).map(function (b) { return b.id; });
   }
-
   function mergeBadges(existing, earned) {
-    var have = new Set();
-    (existing || []).forEach(function (id) { have.add(id); });
-    (earned || []).forEach(function (id) { have.add(id); });
-    return BADGES.map(function (b) { return b.id; }).filter(function (id) { return have.has(id); });
+    var have = {};
+    (existing || []).forEach(function (id) { have[id] = 1; });
+    (earned || []).forEach(function (id) { have[id] = 1; });
+    return BADGES.map(function (b) { return b.id; }).filter(function (id) { return have[id]; });
   }
 
-  function validTime(hhmm) {
-    return /^([01]\d|2[0-3]):[0-5]\d$/.test(String(hhmm || ""));
+  function validTime(hhmm) { return /^([01]\d|2[0-3]):[0-5]\d$/.test(String(hhmm || "")); }
+  function triggerLabel(id, custom) {
+    for (var i = 0; i < TRIGGERS.length; i++) if (TRIGGERS[i].id === id) return TRIGGERS[i].label;
+    if (id === "custom") return custom || "Свой вариант";
+    return "Другое";
+  }
+  function triggerIcon(id) {
+    for (var i = 0; i < TRIGGERS.length; i++) if (TRIGGERS[i].id === id) return TRIGGERS[i].icon;
+    return id === "custom" ? "✍️" : "•";
   }
 
-  function withinMinutes(now, hhmm, windowMin) {
-    if (!validTime(hhmm)) return false;
-    var parts = hhmm.split(":").map(Number);
-    var target = new Date(now.getTime());
-    target.setHours(parts[0], parts[1], 0, 0);
-    return Math.abs(now.getTime() - target.getTime()) <= windowMin * 60000;
-  }
-
-  function triggerLabel(id) {
-    for (var i = 0; i < TRIGGERS.length; i++) {
-      if (TRIGGERS[i].id === id) return TRIGGERS[i].label;
-    }
-    if (id === "other") return "Другое";
-    return id;
-  }
-
-  function defaultTriggerReminders(ids) {
-    return (ids || []).map(function (id) {
-      return { id: id, time: TRIGGER_DEFAULT_TIME[id] || "12:00" };
-    });
-  }
-
-  function usageCopy(dep) {
-    if (dep === "cigarettes") {
-      return {
-        puffs: "Сигарет в день, примерно",
-        pods: "Пачек в неделю",
-        ml: "Можно оставить пустым",
-        cost: "Цена одной пачки",
-        hideMl: true
-      };
-    }
-    if (dep === "both") {
-      return {
-        puffs: "Затяжек и сигарет в день, примерно вместе",
-        pods: "Подов или пачек в неделю",
-        ml: "Мл жидкости в неделю, если есть вейп",
-        cost: "Цена одной такой единицы",
-        hideMl: false
-      };
-    }
-    return {
-      puffs: "Затяжек в день, примерно",
-      pods: "Подов или флаконов в неделю",
-      ml: "Мл жидкости в неделю, если считаешь так",
-      cost: "Цена одного пода или флакона",
-      hideMl: false
-    };
-  }
-
-  function unitWord(dep, n) {
-    var value = Math.abs(Number(n) || 0);
-    var integer = Math.abs(value - Math.round(value)) < 0.05;
-    if (!integer) {
-      if (dep === "cigarettes") return "пачки";
-      if (dep === "both") return "единицы";
-      return "пода";
-    }
-    var k = Math.round(value);
-    if (dep === "cigarettes") return plural(k, "пачка", "пачки", "пачек");
-    if (dep === "both") return plural(k, "единица", "единицы", "единиц");
-    return plural(k, "под", "пода", "подов");
-  }
-
-  function puffWord(dep, n) {
-    var k = Math.round(Math.abs(Number(n) || 0));
-    if (dep === "cigarettes") return plural(k, "сигарета", "сигареты", "сигарет");
-    return plural(k, "затяжка", "затяжки", "затяжек");
-  }
-
+  /* ---- calendar ---- */
   function icsEscape(value) {
-    return String(value || "")
-      .replace(/\\/g, "\\\\")
-      .replace(/\r\n|\n|\r/g, "\\n")
-      .replace(/;/g, "\\;")
-      .replace(/,/g, "\\,");
+    return String(value || "").replace(/\\/g, "\\\\").replace(/\r\n|\n|\r/g, "\\n").replace(/;/g, "\\;").replace(/,/g, "\\,");
   }
-
   function foldLine(line) {
     var enc = new TextEncoder();
-    var parts = [];
-    var buf = "";
-    var bytes = 0;
-    var max = 73;
+    var parts = [], buf = "", bytes = 0;
     for (var i = 0; i < line.length; i++) {
       var ch = line.charAt(i);
       var b = enc.encode(ch).length;
-      if (buf && bytes + b > max) {
-        parts.push(buf);
-        buf = ch;
-        bytes = b;
-      } else {
-        buf += ch;
-        bytes += b;
-      }
+      if (buf && bytes + b > 73) { parts.push(buf); buf = ch; bytes = b; }
+      else { buf += ch; bytes += b; }
     }
     if (buf) parts.push(buf);
-    return parts.map(function (part, index) {
-      return index === 0 ? part : " " + part;
-    }).join("\r\n");
+    return parts.map(function (p, i) { return i === 0 ? p : " " + p; }).join("\r\n");
   }
-
-  function icsLocal(date) {
-    return (
-      date.getFullYear() +
-      pad(date.getMonth() + 1) +
-      pad(date.getDate()) +
-      "T" +
-      pad(date.getHours()) +
-      pad(date.getMinutes()) +
-      "00"
-    );
-  }
-
-  function icsStamp(date) {
-    return (
-      date.getUTCFullYear() +
-      pad(date.getUTCMonth() + 1) +
-      pad(date.getUTCDate()) +
-      "T" +
-      pad(date.getUTCHours()) +
-      pad(date.getUTCMinutes()) +
-      pad(date.getUTCSeconds()) +
-      "Z"
-    );
-  }
-
-  function buildIcs(events, now) {
-    var stamp = icsStamp(now || new Date());
-    var lines = [
-      "BEGIN:VCALENDAR",
-      "VERSION:2.0",
-      "PRODID:-//Svoboden//RU",
-      "CALSCALE:GREGORIAN",
-      "METHOD:PUBLISH",
-      "X-WR-CALNAME:Свободен"
-    ];
-    (events || []).forEach(function (event) {
-      if (!validTime(event.time)) return;
-      var parts = event.time.split(":").map(Number);
-      var start = new Date(now.getFullYear(), now.getMonth(), now.getDate(), parts[0], parts[1], 0);
-      var end = new Date(start.getTime() + 15 * 60000);
-      var block = [
-        "BEGIN:VEVENT",
-        "UID:svoboden-" + event.id + "@svoboden.local",
-        "DTSTAMP:" + stamp,
-        "DTSTART:" + icsLocal(start),
-        "DTEND:" + icsLocal(end),
-        "RRULE:FREQ=DAILY",
-        "SUMMARY:" + icsEscape(event.summary),
-        "DESCRIPTION:" + icsEscape(event.description),
-        "BEGIN:VALARM",
-        "TRIGGER:PT0S",
-        "ACTION:DISPLAY",
-        "DESCRIPTION:" + icsEscape(event.summary),
-        "END:VALARM",
-        "END:VEVENT"
-      ];
-      block.forEach(function (line) { lines.push(line); });
-    });
+  function icsLocal(d) { return d.getFullYear() + pad(d.getMonth() + 1) + pad(d.getDate()) + "T" + pad(d.getHours()) + pad(d.getMinutes()) + "00"; }
+  function icsStamp(d) { return d.getUTCFullYear() + pad(d.getUTCMonth() + 1) + pad(d.getUTCDate()) + "T" + pad(d.getUTCHours()) + pad(d.getUTCMinutes()) + pad(d.getUTCSeconds()) + "Z"; }
+  function icsWrap(blocks, now) {
+    var lines = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Svoboden//RU", "CALSCALE:GREGORIAN", "METHOD:PUBLISH", "X-WR-CALNAME:Свободен"];
+    blocks.forEach(function (b) { b.forEach(function (l) { lines.push(l); }); });
     lines.push("END:VCALENDAR");
     return lines.map(foldLine).join("\r\n") + "\r\n";
   }
-
-  function msUntilNextDay(now) {
-    var next = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
-    return Math.max(0, next.getTime() - now.getTime());
+  function eventBlock(id, start, summary, description, rrule, stamp) {
+    var end = new Date(start.getTime() + 15 * 60000);
+    var b = ["BEGIN:VEVENT", "UID:svoboden-" + id + "@svoboden.local", "DTSTAMP:" + stamp, "DTSTART:" + icsLocal(start), "DTEND:" + icsLocal(end)];
+    if (rrule) b.push(rrule);
+    b.push("SUMMARY:" + icsEscape(summary), "DESCRIPTION:" + icsEscape(description),
+      "BEGIN:VALARM", "TRIGGER:PT0S", "ACTION:DISPLAY", "DESCRIPTION:" + icsEscape(summary), "END:VALARM", "END:VEVENT");
+    return b;
   }
-
-  function formatCountdown(ms) {
-    var s = Math.floor(Math.max(0, ms) / 1000);
-    var h = Math.floor(s / 3600);
-    var m = Math.floor((s % 3600) / 60);
-    var sec = s % 60;
-    return h + " ч " + pad(m) + " мин " + pad(sec) + " с";
+  function buildIcs(events, now) {
+    now = now || new Date();
+    var stamp = icsStamp(now);
+    var blocks = [];
+    (events || []).forEach(function (ev) {
+      if (!validTime(ev.time)) return;
+      var p = ev.time.split(":").map(Number);
+      var start = new Date(now.getFullYear(), now.getMonth(), now.getDate(), p[0], p[1], 0);
+      blocks.push(eventBlock(ev.id, start, ev.summary, ev.description, "RRULE:FREQ=DAILY", stamp));
+    });
+    return icsWrap(blocks, now);
+  }
+  function buildOnceIcs(id, start, summary, description) {
+    return icsWrap([eventBlock(id, start, summary, description, null, icsStamp(new Date()))]);
   }
 
   window.SvobodenLogic = {
-    CURRENCIES: CURRENCIES,
-    TRIGGERS: TRIGGERS,
-    TRIGGER_DEFAULT_TIME: TRIGGER_DEFAULT_TIME,
-    GENDERS: GENDERS,
-    DEPS: DEPS,
-    PHASES: PHASES,
-    BADGES: BADGES.map(function (b) { return { id: b.id, name: b.name, desc: b.desc }; }),
-    localDate: localDate,
-    parseLocalDate: parseLocalDate,
-    addDays: addDays,
-    dayDiff: dayDiff,
-    lessonUnlockDate: lessonUnlockDate,
-    lessonAvailable: lessonAvailable,
-    weeklyCost: weeklyCost,
-    moneySaved: moneySaved,
-    puffsAvoided: puffsAvoided,
-    podsAvoided: podsAvoided,
-    mlAvoided: mlAvoided,
-    calendarDayNumber: calendarDayNumber,
-    phaseForDay: phaseForDay,
-    tipForDay: tipForDay,
-    levelForXp: levelForXp,
-    plural: plural,
-    formatMoney: formatMoney,
-    formatCount: formatCount,
-    splitDuration: splitDuration,
-    formatHms: formatHms,
-    quitElapsed: quitElapsed,
-    consecutiveStreak: consecutiveStreak,
-    collectJournalDates: collectJournalDates,
-    collectCheckinDates: collectCheckinDates,
-    journalStreak: journalStreak,
-    checkinStreak: checkinStreak,
-    earnedBadgeIds: earnedBadgeIds,
-    mergeBadges: mergeBadges,
-    validTime: validTime,
-    withinMinutes: withinMinutes,
-    triggerLabel: triggerLabel,
-    defaultTriggerReminders: defaultTriggerReminders,
-    usageCopy: usageCopy,
-    unitWord: unitWord,
-    puffWord: puffWord,
-    buildIcs: buildIcs,
-    msUntilNextDay: msUntilNextDay,
-    formatCountdown: formatCountdown,
-    icsEscape: icsEscape
+    CURRENCIES: CURRENCIES, TRIGGERS: TRIGGERS, VAPE_TYPES: VAPE_TYPES, YEARS: YEARS, UNIT_RANGES: UNIT_RANGES,
+    ML_OPTIONS: ML_OPTIONS, MONTH_DAYS: MONTH_DAYS, HOUR: HOUR, DAY: DAY,
+    BADGES: BADGES.map(function (b) { return { id: b.id, icon: b.icon, name: b.name, desc: b.desc }; }),
+    localDate: localDate, parseLocalDate: parseLocalDate, addDays: addDays, dayDiff: dayDiff,
+    lessonUnlockDate: lessonUnlockDate, lessonAvailable: lessonAvailable,
+    monthlyCost: monthlyCost, monthlyMl: monthlyMl, moneySaved: moneySaved, unitsAvoided: unitsAvoided, mlAvoided: mlAvoided,
+    vapeType: vapeType, unitWord: unitWord, detectCurrency: detectCurrency,
+    levelForXp: levelForXp, plural: plural, formatMoney: formatMoney, formatCount: formatCount,
+    splitDuration: splitDuration, formatHms: formatHms, quitElapsed: quitElapsed,
+    nextMilestone: nextMilestone, reachedMilestones: reachedMilestones,
+    earnedBadgeIds: earnedBadgeIds, mergeBadges: mergeBadges, validTime: validTime,
+    triggerLabel: triggerLabel, triggerIcon: triggerIcon, buildIcs: buildIcs, buildOnceIcs: buildOnceIcs, icsEscape: icsEscape
   };
 })();

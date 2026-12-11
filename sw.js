@@ -1,5 +1,5 @@
 /* Свободен — offline shell. Bump CACHE when shipped files change. */
-var CACHE = "svoboden-v5";
+var CACHE = "svoboden-v6";
 
 var ASSETS = [
   "./",
@@ -13,13 +13,15 @@ var ASSETS = [
   "./icons/apple-touch-icon.png",
   "./icons/icon-192.png",
   "./icons/icon-512.png",
-  "./icons/icon-512-maskable.png"
+  "./icons/icon-512-maskable.png",
+  "./icons/favicon.svg",
+  "./fonts/nunito.woff2"
 ];
 
 self.addEventListener("install", function (event) {
   event.waitUntil(
     caches.open(CACHE).then(function (cache) {
-      return cache.addAll(ASSETS);
+      return cache.addAll(ASSETS.map(function (url) { return new Request(url, { cache: "reload" }); }));
     }).then(function () {
       return self.skipWaiting();
     })

@@ -1,7 +1,7 @@
 {
   "name": "Свободен",
   "short_name": "Свободен",
-  "description": "Спокойный личный путь перестать вейпить. Данные остаются на этом телефоне.",
+  "description": "Спокойный путь без вейпа. Данные остаются на этом телефоне.",
   "lang": "ru",
   "dir": "ltr",
   "id": "./",
@@ -9,8 +9,8 @@
   "scope": "./",
   "display": "standalone",
   "orientation": "portrait",
-  "background_color": "#101614",
-  "theme_color": "#101614",
+  "background_color": "#F6F2FC",
+  "theme_color": "#F6F2FC",
   "icons": [
     {
       "src": "icons/icon-192.png",
@@ -29,6 +29,12 @@
       "sizes": "512x512",
       "type": "image/png",
       "purpose": "maskable"
+    },
+    {
+      "src": "icons/favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
     }
   ]
 }
