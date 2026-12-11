@@ -480,3 +480,7 @@ html, body { overflow-x: hidden; }
 .row > select.input { flex: none; }
 select.input { -webkit-appearance: none; appearance: none; text-align: center; padding: 14px 12px; }
 .btn, a.btn { text-decoration: none; }
+.aprog-wrap { display: flex; align-items: center; gap: 10px; margin-top: 10px; }
+.aprog { flex: 1; height: 6px; border-radius: 3px; background: var(--soft-2); overflow: hidden; }
+.aprog i { display: block; height: 100%; width: 0; border-radius: 3px; background: linear-gradient(90deg, var(--primary), var(--party)); transition: width .25s linear; }
+.aprog-wrap [data-atime] { font-variant-numeric: tabular-nums; font-weight: 800; white-space: nowrap; }

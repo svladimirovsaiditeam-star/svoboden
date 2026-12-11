@@ -6,7 +6,6 @@
   var app = document.getElementById("app");
   var state = Store.load();
   var reduceMotion = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-  var canSpeak = "speechSynthesis" in window && typeof window.SpeechSynthesisUtterance === "function";
 
   var ui = {
     lastKey: "", lastName: "", err: "", modal: null, lesson: null, ritual: null, sos: null,
@@ -143,32 +142,158 @@
     if (msg) toast(msg, "xp");
   }
 
-  /* speech */
-  var ruVoice = null;
-  function pickVoice() {
-    if (!canSpeak) return;
-    var vs = window.speechSynthesis.getVoices() || [];
-    ruVoice = vs.filter(function (v) { return /^ru/i.test(v.lang); })[0] || null;
+  /* audio: real MP3 files (see /audio), HTML5 Audio, started from a tap */
+  var AU = window.AUDIO || { lessons: {}, clips: {} };
+  var canPlay = typeof window.Audio === "function";
+  var SILENT = "data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YQAAAAA=";
+  var narr = null, voiceEl = null;
+  function lessonAudio(id) {
+    if (!canPlay) return null;
+    var l = AU.lessons && AU.lessons[String(id)];
+    return l ? (isFemale() ? l.f : l.m) : null;
   }
-  if (canSpeak) {
-    pickVoice();
-    try { window.speechSynthesis.onvoiceschanged = pickVoice; } catch (e) {}
+  function clipAudio(key) { return canPlay && AU.clips && AU.clips[key] ? AU.clips[key] : null; }
+  function lessonMinutes(id) {
+    var a = lessonAudio(id);
+    if (a) return Math.max(1, Math.round(a.dur / 60)) + 1; /* audio + the quiz */
+    var les = lessonById(id), words = 0;
+    if (les) les.cards.forEach(function (c) { words += c.t.split(/\s+/).length; });
+    return Math.max(1, Math.round(words / 130 + 1));
   }
-  function speak(text, onend) {
-    if (!canSpeak) { if (onend) onend(); return; }
-    var u = new SpeechSynthesisUtterance(String(text).replace(/[«»"]/g, ""));
-    u.lang = "ru-RU";
-    if (ruVoice) u.voice = ruVoice;
-    u.rate = 0.95;
-    var done = false;
-    function fin() { if (done) return; done = true; if (onend) onend(); }
-    u.onend = fin;
-    u.onerror = fin;
-    window.speechSynthesis.speak(u);
+  function minutesLabel(n) { return n + " " + plural(n, "минута", "минуты", "минут"); }
+  function getNarr() {
+    if (narr) return narr;
+    narr = new Audio();
+    narr.preload = "auto";
+    narr.addEventListener("timeupdate", onNarrTime);
+    narr.addEventListener("ended", onNarrEnded);
+    narr.addEventListener("error", function () {
+      if (!narr.getAttribute("src")) return;
+      ui.speaking = false; updateListenBtn();
+      toast("Аудио не загрузилось. Нужен интернет один раз");
+    });
+    return narr;
+  }
+  function getVoiceEl() { if (!voiceEl) { voiceEl = new Audio(); voiceEl.preload = "auto"; } return voiceEl; }
+  function unlockVoice() {
+    if (!canPlay) return;
+    try { var v = getVoiceEl(); v.src = SILENT; var pr = v.play(); if (pr && pr.catch) pr.catch(function () {}); } catch (e) {}
+  }
+  function playClip(key) {
+    var c = clipAudio(key);
+    if (!c) return;
+    try { var v = getVoiceEl(); v.src = c.file; var pr = v.play(); if (pr && pr.catch) pr.catch(function () {}); } catch (e) {}
   }
   function stopSpeech() {
     ui.speaking = false;
-    if (canSpeak) { try { window.speechSynthesis.cancel(); } catch (e) {} }
+    if (narr) { try { narr.pause(); } catch (e) {} }
+    if (voiceEl) { try { voiceEl.pause(); } catch (e) {} }
+    ui.pausedIdx = null;
+  }
+  function stopAudio() { stopSpeech(); }
+  function narrKind() { var d = document.querySelector(".deck"); return d ? d.dataset.deck : ""; }
+  function cardIdxAt(cues, t) {
+    var i = 0;
+    for (var k = 0; k < cues.length; k++) if (t + 0.15 >= cues[k]) i = k;
+    return i;
+  }
+  function fmtTime(sec) { sec = Math.max(0, Math.round(sec)); return Math.floor(sec / 60) + ":" + String(sec % 60).padStart(2, "0"); }
+  function onNarrTime() {
+    if (narrKind() !== "lesson" || !ui.lesson) return;
+    var a = lessonAudio(ui.lesson.id);
+    if (!a || !narr.duration) return;
+    var bar = document.querySelector("[data-aprog] i");
+    if (bar) bar.style.width = Math.min(100, narr.currentTime / narr.duration * 100).toFixed(1) + "%";
+    var tm = document.querySelector("[data-atime]");
+    if (tm) tm.textContent = fmtTime(narr.currentTime) + " / " + fmtTime(narr.duration);
+    if (!ui.speaking) return;
+    var idx = cardIdxAt(a.cues, narr.currentTime);
+    if (idx !== ui.lesson.idx) setDeckIdx(idx);
+  }
+  function onNarrEnded() {
+    if (narrKind() === "sos" && ui.sos) {
+      if (ui.sos.pIdx < 2) { setDeckIdx(ui.sos.pIdx + 1); playSosPhrase(); return; }
+      ui.speaking = false; updateListenBtn(); return;
+    }
+    ui.speaking = false; ui.pausedIdx = null; updateListenBtn();
+    var bar = document.querySelector("[data-aprog] i");
+    if (bar) bar.style.width = "100%";
+  }
+  function playPromise(el) {
+    var pr;
+    try { pr = el.play(); } catch (e) { pr = null; }
+    if (pr && pr.catch) pr.catch(function (err) {
+      ui.speaking = false; updateListenBtn();
+      if (err && err.name !== "AbortError") toast("Не получилось включить звук");
+    });
+  }
+  function playSosPhrase() {
+    var txt = ui.sos.phrases[ui.sos.pIdx];
+    var n = C.sosPhrases.indexOf(txt) + 1;
+    var c = clipAudio("sos-phrase" + n);
+    if (!c) { ui.speaking = false; updateListenBtn(); return; }
+    var el = getNarr();
+    ui.speaking = true; ui.narrSrc = c.file;
+    el.src = c.file;
+    playPromise(el);
+    updateListenBtn();
+  }
+  function playLesson() {
+    var a = lessonAudio(ui.lesson.id);
+    if (!a) return;
+    var el = getNarr();
+    var cue = a.cues[ui.lesson.idx] || 0;
+    ui.speaking = true;
+    if (ui.narrSrc !== a.file) {
+      ui.narrSrc = a.file;
+      el.src = a.file;
+      var seek = function () { el.removeEventListener("loadedmetadata", seek); try { el.currentTime = cue; } catch (e) {} };
+      if (cue > 0) el.addEventListener("loadedmetadata", seek);
+    } else if (!(ui.pausedIdx === ui.lesson.idx && !el.ended)) {
+      try { el.currentTime = cue; } catch (e) {}
+    }
+    ui.pausedIdx = null;
+    playPromise(el);
+    ui.audioStarted = true;
+    updateListenBtn();
+  }
+  /* the card was changed by the user (button or swipe) */
+  function cardChangedByUser() {
+    if (narrKind() === "sos") { if (ui.speaking) playSosPhrase(); return; }
+    if (!ui.lesson) return;
+    var a = lessonAudio(ui.lesson.id);
+    if (!a || !narr || ui.narrSrc !== a.file) return;
+    if (ui.speaking) { try { narr.currentTime = a.cues[ui.lesson.idx] || 0; } catch (e) {} }
+    else ui.pausedIdx = null;
+  }
+  function toggleListen() {
+    if (ui.speaking) {
+      var el = getNarr();
+      try { el.pause(); } catch (e) {}
+      ui.speaking = false;
+      ui.pausedIdx = ui.lesson ? ui.lesson.idx : null;
+      updateListenBtn();
+      return;
+    }
+    if (narrKind() === "sos") playSosPhrase(); else playLesson();
+  }
+  function updateListenBtn() {
+    var b = document.querySelector('[data-action="listen"]');
+    if (!b) return;
+    b.classList.toggle("on", ui.speaking);
+    b.innerHTML = ui.speaking ? '<span class="eq"><i></i><i></i><i></i></span>Пауза' : (ui.audioStarted && narrKind() === "lesson" ? "▶ Продолжить" : "🎧 Слушать");
+  }
+  function prefetchAudio() {
+    if (!canPlay || !navigator.onLine || !state.profile) return;
+    var urls = {};
+    Object.keys(AU.lessons || {}).forEach(function (k) { var l = AU.lessons[k]; urls[(isFemale() ? l.f : l.m).file] = 1; });
+    Object.keys(AU.clips || {}).forEach(function (k) { urls[AU.clips[k].file] = 1; });
+    var list = Object.keys(urls);
+    (function next() {
+      var u = list.shift();
+      if (!u) return;
+      fetch(u).then(function (r) { return r.arrayBuffer(); }).catch(function () {}).then(function () { setTimeout(next, 300); });
+    })();
   }
 
   /* ---------------- art ---------------- */
@@ -231,9 +356,9 @@
     check: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7"/></svg>',
     chrome: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="3.5"/><path d="M12 8.5h8M9 14l-4 6.5M15 14l-4.5 7"/></svg>'
   };
-  function listenBtn(on) {
-    if (!canSpeak) return "";
-    return '<button class="listen press' + (on ? " on" : "") + '" data-action="listen">' + (on ? '<span class="eq"><i></i><i></i><i></i></span>Стоп' : "🎧 Слушать") + "</button>";
+  function listenBtn(on, has) {
+    if (!has) return "";
+    return '<button class="listen press' + (on ? " on" : "") + '" data-action="listen">' + (on ? '<span class="eq"><i></i><i></i><i></i></span>Пауза' : (ui.audioStarted && ui.lesson && narrKind() === "lesson" ? "▶ Продолжить" : "🎧 Слушать")) + "</button>";
   }
   function dotsHtml(n, idx, attr) {
     var s = '<div class="dots" ' + (attr || "") + ">";
@@ -463,7 +588,7 @@
     } else if (lessonAvail(next)) {
       var les = lessonById(next);
       main = '<div class="card lesson-card rise"><span class="kicker">Урок ' + next + '</span><h2 class="ltitle">' + t(les.title) + "</h2>" +
-        '<div class="meta">3 минуты' + (canSpeak ? " · можно слушать 🎧" : "") + "</div>" +
+        '<div class="meta">' + minutesLabel(lessonMinutes(next)) + (lessonAudio(next) ? " · можно слушать 🎧" : "") + "</div>" +
         '<a class="btn" href="#/lesson/' + next + '">' + ICONS.play + "Начать</a>" + dotsHtml(7, next - 1) + "</div>";
     } else {
       var when = relDays(L.lessonUnlockDate(state.prep.startedOn, next));
@@ -610,11 +735,12 @@
     var top = '<div class="topbar"><a class="icon-btn" href="#/today" data-action="leave-lesson" aria-label="Закрыть">' + ICONS.close + "</a>";
     if (lu.phase === "cards") {
       var slides = lessonSlides(les);
-      top += dotsHtml(slides.length, lu.idx, 'data-deck-dots') + listenBtn(ui.speaking) + "</div>";
-      if (!canSpeak) top = top.replace("</div>", '<span style="width:44px"></span></div>');
+      var au = lessonAudio(id);
+      top += dotsHtml(slides.length, lu.idx, 'data-deck-dots') + (au ? listenBtn(ui.speaking, true) : '<span style="width:44px"></span>') + "</div>";
       var last = lu.idx === slides.length - 1;
       return '<div class="screen flow">' + top +
-        '<div class="rise" style="margin-top:14px"><span class="kicker">Урок ' + id + '</span><h1 class="h2" style="margin-top:8px">' + t(les.title) + "</h1></div>" +
+        '<div class="rise" style="margin-top:14px"><span class="kicker">Урок ' + id + '</span><h1 class="h2" style="margin-top:8px">' + t(les.title) + "</h1>" +
+        (au ? '<div class="aprog-wrap"><div class="aprog" data-aprog><i></i></div><span class="small muted" data-atime>0:00 / ' + fmtTime(au.dur) + "</span></div>" : "") + "</div>" +
         '<div class="deck rise" data-deck="lesson"><div class="track" style="transform:translateX(' + (-lu.idx * 100) + '%)">' +
         slides.map(function (s, i) { return slideHtml(s, i, i === lu.idx); }).join("") + "</div></div>" +
         '<div class="deck-nav"><button class="icon-btn" data-action="deck-prev" aria-label="Назад"' + (lu.idx === 0 ? ' style="visibility:hidden"' : "") + ">" + ICONS.back + '</button>' +
@@ -678,7 +804,7 @@
     var n = deckSlidesCount();
     var kind = document.querySelector(".deck").dataset.deck;
     var idx = kind === "lesson" ? ui.lesson.idx : ui.sos.pIdx;
-    if (idx < n - 1) { setDeckIdx(idx + 1); if (ui.speaking) speakCurrent(); return; }
+    if (idx < n - 1) { setDeckIdx(idx + 1); cardChangedByUser(); return; }
     stopSpeech();
     if (kind === "lesson") {
       var rec = lessonRecord(ui.lesson.id);
@@ -690,33 +816,6 @@
     }
   }
   function firstUnsolved(rec) { for (var k = 0; k < 3; k++) if (!rec.solved[k]) return k; return 0; }
-  function speakCurrent() {
-    var deck = document.querySelector(".deck");
-    if (!deck) { stopSpeech(); return; }
-    var kind = deck.dataset.deck;
-    var idx = kind === "lesson" ? ui.lesson.idx : ui.sos.pIdx;
-    var slide = deck.querySelectorAll(".slide")[idx];
-    if (!slide) { stopSpeech(); return; }
-    var text = (slide.querySelector(".say") || {}).textContent || "";
-    try { window.speechSynthesis.cancel(); } catch (e) {}
-    ui.speaking = true;
-    var my = ++ui.speakToken;
-    speak(text, function () {
-      if (!ui.speaking || my !== ui.speakToken) return;
-      var n = deckSlidesCount();
-      var cur = kind === "lesson" ? ui.lesson.idx : ui.sos.pIdx;
-      if (cur < n - 1) { setTimeout(function () { if (ui.speaking && my === ui.speakToken) { setDeckIdx(cur + 1); speakCurrent(); } }, 500); }
-      else { ui.speaking = false; updateListenBtn(); }
-    });
-    updateListenBtn();
-  }
-  ui.speakToken = 0;
-  function updateListenBtn() {
-    var b = document.querySelector('[data-action="listen"]');
-    if (!b) return;
-    b.classList.toggle("on", ui.speaking);
-    b.innerHTML = ui.speaking ? '<span class="eq"><i></i><i></i><i></i></span>Стоп' : "🎧 Слушать";
-  }
   function answer(oi) {
     var lu = ui.lesson;
     var les = lessonById(lu.id);
@@ -849,12 +948,12 @@
         '<h1 class="h2 center rise" style="margin-top:14px">Дыши за кругом</h1>' +
         '<div class="breath rise"><div class="halo"></div><div class="orb" id="orb"></div><div class="label"><b id="b-label">Вдох</b><span id="b-count">4</span></div></div>' +
         '<div class="bprog"><i id="b-prog"></i></div>' +
-        '<div class="center" style="margin-top:14px">' + (canSpeak ? '<button class="listen press' + (state.settings.voice ? " on" : "") + '" data-action="sos-voice">' + (state.settings.voice ? "🔊 Голос включён" : "🔈 Голос") + "</button>" : "") + "</div>" +
+        '<div class="center" style="margin-top:14px">' + (clipAudio("breath-in") ? '<button class="listen press' + (state.settings.voice ? " on" : "") + '" data-action="sos-voice">' + (state.settings.voice ? "🔊 Голос включён" : "🔈 Голос") + "</button>" : "") + "</div>" +
         '<div class="grow"></div><div class="center"><button class="link muted" data-action="sos-skip">Пропустить</button></div></div>';
     }
     if (s.step === 3) {
       var icons = ["🌊", "🍃", "✨"];
-      return '<div class="screen flow">' + top.replace('<span style="width:44px"></span></div>', listenBtn(ui.speaking) + (canSpeak ? "" : '<span style="width:44px"></span>') + "</div>") +
+      return '<div class="screen flow">' + top.replace('<span style="width:44px"></span></div>', (clipAudio("sos-phrase1") ? listenBtn(ui.speaking, true) : '<span style="width:44px"></span>') + "</div>") +
         '<div class="deck rise" data-deck="sos" style="margin-top:24px"><div class="track" style="transform:translateX(' + (-s.pIdx * 100) + '%)">' +
         s.phrases.map(function (p, i) { return slideHtml({ e: icons[i], t: p }, i, i === s.pIdx); }).join("") + "</div></div>" +
         dotsHtml(3, s.pIdx, "data-deck-dots") +
@@ -931,7 +1030,7 @@
         orb.className = "orb " + phases[idx][0];
         lab.textContent = phases[idx][1];
         buzz(idx === 1 ? 15 : 30);
-        if (state.settings.voice) { try { window.speechSynthesis.cancel(); } catch (e) {} speak(phases[idx][1]); }
+        if (state.settings.voice) playClip(idx === 0 ? "breath-in" : idx === 1 ? "breath-hold" : "breath-out");
       }
       cnt.textContent = String(Math.max(1, left));
       if (prog) prog.style.width = Math.min(100, (sec / total) * 100) + "%";
@@ -1248,14 +1347,14 @@
       /* leaving a route */
       if (ui.lastName && ui.lastName !== r.name) {
         stopSpeech(); stopBreath();
-        if (ui.lastName === "lesson") ui.lesson = null;
+        if (ui.lastName === "lesson") { ui.lesson = null; ui.audioStarted = false; ui.narrSrc = ""; }
         if (ui.lastName === "sos") ui.sos = null;
         if (ui.lastName === "ritual") ui.ritual = null;
         if (ui.lastName === "profile") ui.profileForm = null;
         if (ui.lastName === "more") ui.resetArmed = false;
         ui.err = "";
       }
-      if (r.name === "lesson" && ui.lesson && ui.lesson.id !== Number(r.rest[0])) { stopSpeech(); ui.lesson = null; }
+      if (r.name === "lesson" && ui.lesson && ui.lesson.id !== Number(r.rest[0])) { stopSpeech(); ui.lesson = null; ui.audioStarted = false; ui.narrSrc = ""; }
     }
     var html = viewHtml(r);
     if (html == null) { location.replace("#/today"); return; }
@@ -1323,8 +1422,8 @@
       active = false;
       track.classList.remove("drag");
       if (horiz && Math.abs(dx) > Math.min(60, w * 0.18)) {
-        if (dx < 0) { if (idx() < track.children.length - 1) { setDeckIdx(idx() + 1); if (ui.speaking) speakCurrent(); } else setDeckIdx(idx()); }
-        else { setDeckIdx(idx() - 1); if (ui.speaking) speakCurrent(); }
+        if (dx < 0) { if (idx() < track.children.length - 1) { setDeckIdx(idx() + 1); cardChangedByUser(); } else setDeckIdx(idx()); }
+        else { setDeckIdx(idx() - 1); cardChangedByUser(); }
       } else {
         setDeckIdx(idx());
       }
@@ -1471,14 +1570,10 @@
     if (a === "deck-prev") {
       var kind = app.querySelector(".deck").dataset.deck;
       setDeckIdx((kind === "lesson" ? ui.lesson.idx : ui.sos.pIdx) - 1);
-      if (ui.speaking) speakCurrent();
+      cardChangedByUser();
       return;
     }
-    if (a === "listen") {
-      if (ui.speaking) { stopSpeech(); updateListenBtn(); }
-      else speakCurrent();
-      return;
-    }
+    if (a === "listen") { toggleListen(); return; }
     if (a === "answer") { answer(Number(v)); return; }
     if (a === "quiz-next") { quizNext(); return; }
     /* ritual */
@@ -1498,13 +1593,14 @@
       return;
     }
     /* sos */
-    if (a === "sos-breathe") { ui.sos.step = 2; ui.lastKey = ""; ui.dir = "fwd"; render(); return; }
+    if (a === "sos-breathe") { if (state.settings.voice) unlockVoice(); ui.sos.step = 2; ui.lastKey = ""; ui.dir = "fwd"; render(); return; }
     if (a === "sos-skip") { stopBreath(); stopSpeech(); ui.sos.step = 3; ui.lastKey = ""; ui.dir = "fwd"; render(); return; }
     if (a === "sos-voice") {
       state.settings.voice = !state.settings.voice; Store.save(state);
       el.classList.toggle("on", state.settings.voice);
       el.textContent = state.settings.voice ? "🔊 Голос включён" : "🔈 Голос";
-      if (!state.settings.voice) { try { window.speechSynthesis.cancel(); } catch (x) {} }
+      if (state.settings.voice) { unlockVoice(); setTimeout(function () { playClip("breath-in"); }, 150); }
+      else if (voiceEl) { try { voiceEl.pause(); } catch (x) {} }
       return;
     }
     if (a === "sos-trigger") { ui.sos.trigger = ui.sos.trigger === v ? "" : v; buzz(10); render(); return; }
@@ -1590,4 +1686,5 @@
   if ("serviceWorker" in navigator) navigator.serviceWorker.register("./sw.js").catch(function () {});
   if (!location.hash) history.replaceState(null, "", "#/today");
   render();
+  setTimeout(prefetchAudio, 4000);
 })();
